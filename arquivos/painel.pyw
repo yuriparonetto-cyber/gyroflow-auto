@@ -466,7 +466,7 @@ def refazer():
 
 def refazer_pasta():
     pasta = filedialog.askdirectory(parent=root, title="Pasta com os vídeos brutos para estabilizar",
-                                    initialdir=str(cfg_get("pasta_destino", P.desktop_dir())))
+                                    initialdir=str(cfg_get("pasta_destino", P.saida_dir())))
     if not pasta:
         return
     l1, l2 = aj_resumo()
@@ -571,7 +571,7 @@ def abrir_fila():
 
 def aplicar_cor():
     pasta = filedialog.askdirectory(parent=root, title="Escolha a pasta do evento (vídeos *_stabilized.mp4)",
-                                    initialdir=str(cfg_get("pasta_destino", P.desktop_dir())))
+                                    initialdir=str(cfg_get("pasta_destino", P.saida_dir())))
     if pasta:
         subprocess.Popen([PY, "-u", str(AQUI / "cor.py"), pasta], cwd=str(AQUI),
                          stdout=subprocess.DEVNULL, stderr=open(ERR_LOG, "a"))
@@ -582,7 +582,7 @@ def pasta_do_evento(nome):
     for e in cfg_get("eventos", []) or []:
         if e.get("nome") == nome and e.get("pasta"):
             return Path(e["pasta"])
-    return Path(cfg_get("pasta_destino", str(P.desktop_dir()))) / nome
+    return Path(cfg_get("pasta_destino", str(P.saida_dir()))) / nome
 
 
 def abrir_evento():
@@ -593,7 +593,7 @@ def abrir_evento():
     elif nome:
         alvo = pasta_do_evento(nome)
     else:
-        alvo = Path(cfg_get("pasta_destino", str(P.desktop_dir())))
+        alvo = Path(cfg_get("pasta_destino", str(P.saida_dir())))
     P.open_path(alvo if alvo.is_dir() else alvo.parent)
 
 
@@ -613,7 +613,7 @@ def novo_evento():
     c = V.Card(top, pad=26, radius=20, width=500)
     c.pack(padx=14, pady=14)
     V.label(c.body, "Novo evento", 19, TEXT, "bold").pack(anchor="w")
-    V.label(c.body, "Cria a pasta na Área de Trabalho. Os próximos cartões vão direto para ela, sem perguntar.",
+    V.label(c.body, "Cria a pasta em Filmes › Gyroflow Auto. Os próximos cartões vão direto para ela, sem perguntar.",
             12, MUTED, wraplength=440).pack(anchor="w", pady=(4, 14))
     box, e = V.entry(c.body, "", 16)
     box.pack(fill="x")
@@ -635,12 +635,12 @@ def novo_evento():
     top.after(100, e.focus_set)
     root.wait_window(top)
     if res["v"]:
-        fixar_destino(res["v"], Path(cfg_get("pasta_destino", str(P.desktop_dir()))) / res["v"])
+        fixar_destino(res["v"], Path(cfg_get("pasta_destino", str(P.saida_dir()))) / res["v"])
 
 
 def pasta_antiga():
     pasta = filedialog.askdirectory(parent=root, title="Escolha a pasta do evento (os próximos cartões vão para ela)",
-                                    initialdir=str(cfg_get("pasta_destino", P.desktop_dir())))
+                                    initialdir=str(cfg_get("pasta_destino", P.saida_dir())))
     if pasta:
         p = Path(pasta)
         if p.name.upper() == str(cfg_get("pasta_brutos", "BRUTOS")).upper():
@@ -865,10 +865,11 @@ def loop():
 
 
 P.APP_DIR.mkdir(parents=True, exist_ok=True)
-# pede já a permissão do macOS para a pasta de destino (Área de Trabalho), com o app na frente —
+# cria a pasta de destino e pede já a permissão do macOS para ela (se for Mesa/Documentos), com o app na frente —
 # senão o motor trava esperando essa permissão na hora de ler/salvar os vídeos
 try:
-    os.listdir(cfg_get("pasta_destino", str(P.desktop_dir())))
+    Path(cfg_get("pasta_destino", str(P.saida_dir()))).mkdir(parents=True, exist_ok=True)
+    os.listdir(cfg_get("pasta_destino", str(P.saida_dir())))
 except Exception:
     pass
 ligar_motor()

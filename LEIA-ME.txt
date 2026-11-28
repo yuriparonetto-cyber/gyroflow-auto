@@ -10,7 +10,9 @@ O QUE ELE FAZ
      1º arquivo com ~3,76 GB + o próximo começa logo em seguida)
   3. estabiliza no Gyroflow com o SEU preset padrão do Gyroflow,
      na mesma resolução e fps que você gravou, MP4 H.265 10-bit
-  4. salva em  Área de Trabalho / <Nome do Evento> /  e apaga o cache
+  4. salva em  Filmes / Gyroflow Auto / <Nome do Evento> /  e apaga o cache
+     (no Windows: Vídeos / Gyroflow Auto). Fica fora da Mesa e de Documentos de
+     propósito: se o iCloud ou o OneDrive estiver ligado, os vídeos não sobem pra nuvem.
   5. lembra o que já foi feito — plugou de novo, não refaz
 - Só pergunta o nome do evento quando é um evento NOVO (pela data/hora
   das gravações) — a pergunta aparece no painel. Se ninguém responder
@@ -33,8 +35,7 @@ ANTES DE INSTALAR
      Ou: Ajustes do Sistema > Privacidade e Segurança > "Abrir Mesmo Assim".
 2. Espera terminar (menos de 1 minuto). O app "Gyroflow Auto" aparece na
    Área de Trabalho e já abre.
-3. Na primeira vez, aceite quando o Mac pedir acesso à Área de Trabalho (Mesa)
-   e a volumes removíveis — sem isso ele não consegue ler o cartão nem salvar os vídeos.
+3. Na primeira vez, aceite quando o Mac pedir acesso a volumes removíveis — sem isso ele não consegue ler o cartão nem salvar os vídeos.
 
 Uso no Mac:
 - O app abre um PAINEL: mostra se está ligado, o vídeo que está estabilizando

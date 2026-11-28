@@ -6,7 +6,7 @@ Fica rodando em segundo plano. Quando um cartão (GoPro / DJI O4 Pro) é plugado
   2. copia os brutos novos para um cache local (nunca estabiliza direto do cartão)
   3. junta os arquivos que a O4 cortou (só quando tem certeza que é corte)
   4. estabiliza com o Gyroflow (mesma resolução/fps do original, MP4 H.265 por hardware)
-  5. salva em <Área de Trabalho>/<EVENTO>/ e apaga o cache
+  5. salva em <Filmes ou Vídeos>/Gyroflow Auto/<EVENTO>/ e apaga o cache
   6. registra o arquivo para nunca estabilizar de novo
 Funciona no Mac e no Windows (diferenças ficam em plataforma.py).
 """
@@ -31,7 +31,7 @@ FFMPEG = P.tool("ffmpeg")
 GYROFLOW = None  # achado no main() (config "gyroflow_path" ou locais padrão)
 
 DEFAULT_CONFIG = {
-    "pasta_destino": str(P.desktop_dir()),
+    "pasta_destino": str(P.saida_dir()),
     "gyroflow_path": "",
     "ultimo_evento": "",
     "codec": "H.265/HEVC",          # ou "H.264/AVC"

@@ -67,6 +67,22 @@ def desktop_dir():
     return HOME / "Desktop"
 
 
+def saida_dir():
+    """Pasta padrão dos vídeos estabilizados: Filmes/Gyroflow Auto (Mac) ou Vídeos/Gyroflow Auto (Windows).
+    Fica fora da Mesa/Documentos, que o iCloud (e o OneDrive) sincronizam: vídeo de vários GB não deve subir para a nuvem."""
+    if IS_WIN:
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            ctypes.windll.shell32.SHGetFolderPathW(None, 0x0E, None, 0, buf)  # CSIDL_MYVIDEO
+            if buf.value:
+                return Path(buf.value) / "Gyroflow Auto"
+        except Exception:
+            pass
+        return HOME / "Videos" / "Gyroflow Auto"
+    return HOME / "Movies" / "Gyroflow Auto"
+
+
 def gyroflow_candidates():
     if IS_MAC:
         return [Path("/Applications/Gyroflow.app/Contents/MacOS/gyroflow"),
