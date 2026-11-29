@@ -49,6 +49,9 @@ NOVIDADES DESTA VERSÃO
 - Visor com prévia leve (toca liso), linha do tempo com alças de Início (I) e
   Fim (O) arrastáveis. Vídeo na fila: "Salvar corte". Vídeo pronto: "Exportar
   trecho" (grava só o pedaço, na hora, sem perder qualidade).
+- Prévia estabilizada ao vivo: vídeo ainda não estabilizado aparece no visor já
+  estabilizado (como na tela do Gyroflow), sem exportar. Chave "Prévia
+  estabilizada" no topo do visor para comparar com o original.
 - Arraste vídeos, a pasta do evento ou o cartão para a janela (ou para o ícone
   do app): ele entende de onde vem e começa a estabilizar.
 - Cor: ligue "Exportar com cor" para cada vídeo sair também com cor (*_COR.mp4),

@@ -44,6 +44,7 @@ Feito por Yuri Paroneto
 
 ## Novidades da 2.2 (atualizada)
 - Janela única estilo editor: projeto e vídeos à esquerda, visor no centro, ajustes à direita.
+- **Prévia estabilizada ao vivo** no visor (como a tela do Gyroflow), sem exportar.
 - Visor com prévia leve (toca liso) e linha do tempo com Início/Fim arrastáveis; "Exportar trecho" nos vídeos prontos.
 - Remove sozinho o início e o fim parados (decolagem/pouso) pelo giro.
 - Arraste vídeos, pastas ou o cartão para a janela ou para o ícone do app.

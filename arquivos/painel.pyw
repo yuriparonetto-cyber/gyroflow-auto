@@ -1290,6 +1290,19 @@ def estabilizar_do_visor():
 
 
 btn_vestab = V.Button(vcab, "▶  Estabilizar este", estabilizar_do_visor, "primary", size=11, height=28, padx=12)
+estab_box = tk.Frame(vcab, bg=SURF)   # chave "Prévia estabilizada" (só para vídeo ainda não estabilizado)
+
+
+def _troca_estab(on):
+    ESTAB["ligada"] = on
+    if VIS["fontes"]:
+        v_ir(VIS["pos"])
+
+
+tg_estab = V.Toggle(estab_box, True, _troca_estab)
+tg_estab.pack(side="right")
+lbl_estab = V.label(estab_box, "Prévia estabilizada", 11, TEXT)
+lbl_estab.pack(side="right", padx=(0, 6))
 seg_modo = V.Segmented(vcab, ["estabilizado", "original"], "estabilizado", lambda v: visor_modo(v),
                        seg_w=96, height=28, suffix="")
 VIS["vazio"] = tk.PhotoImage(width=VW, height=VH)
@@ -1427,8 +1440,149 @@ def limpar_proxies(manter=60):
         for f in velhos[manter:]:
             if not f.name.endswith(".part.mp4"):
                 f.unlink(missing_ok=True)
+        for f in PROXY_DIR.glob("*.part.mp4"):   # restos de prévia interrompida
+            if time.time() - f.stat().st_mtime > 1800:
+                f.unlink(missing_ok=True)
     except Exception:
         pass
+
+
+# ---- prévia estabilizada ao vivo (como a tela do Gyroflow, sem exportar) ----
+# O Gyroflow calcula a correção de cada quadro (rápido, sem renderizar) com os ajustes atuais; o visor aplica
+# essa rotação quadro a quadro (lente olho de peixe -> plana) com o filtro v360 do ffmpeg.
+# Eixos e lente medidos com fluxo óptico contra o export do Gyroflow (tira ~3/4 do tremido na prévia).
+ESTAB = {"ligada": True, "dados": {}, "calc": set()}
+LENTE_FOV, SAIDA_FOV = 178, 100
+
+
+def _q_mul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return (w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2)
+
+
+def _rotvec(q):
+    import math
+    n = math.sqrt(sum(v * v for v in q)) or 1.0
+    w, x, y, z = (v / n for v in q)
+    if w < 0:
+        w, x, y, z = -w, -x, -y, -z
+    ang = 2 * math.acos(min(1.0, w))
+    s_ = math.sqrt(max(1e-12, 1 - w * w))
+    k = math.degrees(ang) / s_
+    return (x * k, y * k, z * k)
+
+
+def calcular_estab(fonte, ao_terminar):
+    """Pede ao Gyroflow a correção de giro de cada quadro (≈ 1–4 s) e guarda [(t, yaw, pitch, roll)]."""
+    import hashlib
+    f = Path(fonte)
+    try:
+        chave = hashlib.md5(f"{f}:{f.stat().st_size}:{f.stat().st_mtime}:{cfg_get('suavidade_pct')}:"
+                            f"{cfg_get('corte_vel')}:{cfg_get('horizonte')}".encode()).hexdigest()[:16]
+    except OSError:
+        return
+    cache = PROXY_DIR / f"giro_{chave}.json"
+    if cache.exists():
+        try:
+            ESTAB["dados"][str(f)] = [tuple(x) for x in json.loads(cache.read_text())]
+            root.after(0, ao_terminar)
+            return
+        except Exception:
+            pass
+    if str(f) in ESTAB["calc"]:
+        return
+    ESTAB["calc"].add(str(f))
+
+    def tarefa():
+        import gyroflow_auto as GA
+        temp = None
+        try:
+            cfg = GA.load_json(GA.CONFIG_FILE, GA.DEFAULT_CONFIG)
+            gy = P.find_gyroflow(cfg)
+            area = P.GYRO_DATA / "GyroflowAuto_previa"
+            area.mkdir(parents=True, exist_ok=True)
+            src = f
+            if P.IS_MAC and not str(f).startswith(str(P.GYRO_DATA)):
+                # o Gyroflow da App Store só lê dentro da pasta dele: link (mesmo disco) ou cópia temporária
+                temp = area / f.name
+                if not temp.exists():
+                    try:
+                        os.link(f, temp)
+                    except OSError:
+                        shutil.copy2(f, temp)
+                src = temp
+            info = GA.probe(src)
+            preset, _params = GA.build_preset(cfg, info, area, "x.mp4", src)
+            saida = area / f"meta_{chave}.json"
+            campos = ("{ 'original': { 'gyroscope': false, 'accelerometer': false, 'quaternion': true, "
+                      "'euler_angles': false }, 'stabilized': { 'quaternion': true, 'euler_angles': false }, "
+                      "'zooming': { 'minimal_fovs': false, 'fovs': false, 'focal_length': false } }")
+            subprocess.run([gy, str(src), "--preset", preset, "--export-metadata", f"3:{saida}",
+                            "--export-metadata-fields", campos], capture_output=True, timeout=300)
+            d = sorted(json.loads(saida.read_text(encoding="utf-8")), key=lambda x: x["frame"])
+            saida.unlink(missing_ok=True)
+            pts = []
+            for x in d:
+                o, st = x.get("org_quat"), x.get("stab_quat")
+                if not o or not st:
+                    continue
+                rv = _rotvec(_q_mul((o[0], -o[1], -o[2], -o[3]), st))
+                pts.append((round(x["timestamp_ms"], 2), round(-rv[1], 4), round(rv[0], 4), round(-rv[2], 4)))
+            if pts:
+                PROXY_DIR.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(pts))
+                ESTAB["dados"][str(f)] = pts
+        except Exception as e:
+            print("prévia estabilizada:", e, file=sys.stderr)
+        finally:
+            ESTAB["calc"].discard(str(f))
+            if temp is not None and temp.exists() and temp.stat().st_nlink >= 1 and temp != f:
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
+        root.after(0, ao_terminar)
+    threading.Thread(target=tarefa, daemon=True).start()
+
+
+def _estab_ativa():
+    if not ESTAB["ligada"] or not VIS["fontes"] or len(VIS["fontes"]) != 1:
+        return None
+    if VIS.get("par") and VIS["par"][0] and str(VIS["par"][0]) == VIS["fontes"][0]:
+        return None   # já é o estabilizado de verdade
+    return ESTAB["dados"].get(VIS["fontes"][0])
+
+
+def _angulo_em(pts, ms):
+    import bisect
+    i = bisect.bisect_left(pts, (ms,))
+    i = min(max(i, 0), len(pts) - 1)
+    return pts[i][1:]
+
+
+def filtro_estab(inicio_ms, tocar):
+    """v360 com a rotação do ponto de início; tocando, um sendcmd manda só as diferenças (o filtro soma)."""
+    pts = _estab_ativa()
+    if not pts:
+        return ""
+    y, p_, r = _angulo_em(pts, inicio_ms)
+    base = (f"v360@g=input=fisheye:output=flat:id_fov={LENTE_FOV}:d_fov={SAIDA_FOV}:w={VW}:h={VH}"
+            f":interp=line:yaw={y}:pitch={p_}:roll={r}")
+    if not tocar:
+        return base
+    import bisect
+    i = bisect.bisect_left(pts, (inicio_ms,))
+    linhas, ant = [], (y, p_, r)
+    for t, a, b, c in pts[i:]:
+        d = (a - ant[0], b - ant[1], c - ant[2])
+        ant = (a, b, c)
+        linhas.append(f"{(t - inicio_ms) / 1000:.4f} [enter] v360@g yaw {d[0]:.4f}, [enter] v360@g pitch {d[1]:.4f}, "
+                      f"[enter] v360@g roll {d[2]:.4f};")
+    arq = P.LUT_DIR / "visor_giro.txt"
+    arq.write_text("\n".join(linhas), encoding="utf-8")
+    return f"sendcmd=f={arq.name}," + base
 
 
 def v_entrada():
@@ -1438,9 +1592,10 @@ def v_entrada():
     return _entrada_de(VIS["fontes"])
 
 
-def v_filtro():
-    vf = (f"scale={VW}:{VH}:force_original_aspect_ratio=decrease:flags=bilinear,"
-          f"pad={VW}:{VH}:(ow-iw)/2:(oh-ih)/2,format=rgb24")
+def v_filtro(tocar=False, inicio=None):
+    est = filtro_estab(VIS["pos"] if inicio is None else inicio, tocar)
+    vf = (est + ",format=rgb24") if est else (f"scale={VW}:{VH}:force_original_aspect_ratio=decrease:flags=bilinear,"
+                                               f"pad={VW}:{VH}:(ow-iw)/2:(oh-ih)/2,format=rgb24")
     lut = lut_da_camera(Path(VIS["fontes"][0]).name)
     pronto = COR_UI.get("luts", {}).get(str(lut)) if COR_UI.get("ativa") else None
     if pronto and Path(pronto).exists():
@@ -1508,7 +1663,7 @@ def v_tocar():
     g, fps = VIS["gen"], 30
     btn_vplay.set_text("❚❚  Pausar")
     p = subprocess.Popen([P.tool("ffmpeg"), "-v", "error", *_hw(), "-ss", f"{VIS['pos'] / 1000:.3f}", *v_entrada(),
-                          "-vf", f"fps={fps}," + v_filtro(), "-f", "image2pipe", "-vcodec", "ppm", "-"],
+                          "-vf", f"fps={fps}," + v_filtro(True, VIS["pos"]), "-f", "image2pipe", "-vcodec", "ppm", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(P.LUT_DIR), bufsize=0)
     VIS["proc"] = p
     import collections
@@ -1650,6 +1805,25 @@ def _visor_pronto(dur):
     item, par, nome = VIS["item"], VIS["par"], VIS["nome"]
     VIS["dur"] = dur
     VIS["dur_ok"] = True
+    bruto = len(VIS["fontes"]) == 1 and not (par and par[0] and str(par[0]) == VIS["fontes"][0])
+    if bruto:
+        estab_box.pack(side="right", padx=(0, 10))
+        f0, ch0 = VIS["fontes"][0], VIS.get("chave")
+        if f0 not in ESTAB["dados"]:
+            lbl_estab.config(text="calculando giro…", fg=MUTED)
+
+        def giro_pronto():
+            if VIS.get("chave") == ch0:
+                ok = f0 in ESTAB["dados"]
+                lbl_estab.config(text="Prévia estabilizada" if ok else "prévia indisponível", fg=TEXT if ok else DIM)
+                if ok and not VIS["tocando"]:
+                    v_quadro()
+        if f0 in ESTAB["dados"]:
+            lbl_estab.config(text="Prévia estabilizada", fg=TEXT)
+        else:
+            calcular_estab(f0, giro_pronto)
+    else:
+        estab_box.pack_forget()
     px = _proxy_path(VIS["fontes"])
     VIS["proxy"] = str(px) if px and px.exists() else None
     if not VIS["proxy"]:
@@ -1677,8 +1851,7 @@ def _visor_pronto(dur):
     VIS["in_d"] = VIS["out_d"] = VIS["in"]   # a barra roxa "abre" do início até o fim
     lbl_vnome.config(text=nome)
     cortavel = corte_ligado() and not (item and item.get("estado") in ("estabilizando", "aplicando cor", "juntando"))
-    lbl_vtag.config(text=("na fila" if item else ("estabilizado" if par else "")) +
-                    ("  ·  marque início (I) e fim (O)" if cortavel else ""))
+    lbl_vtag.config(text=("na fila" if item else ("estabilizado" if par else "")))
     solto = (VIS.get("chave") or "").startswith(("pend:", "solto:"))
     btn_vsalvar.set_text("Exportar trecho")
     if solto or item:
@@ -1841,7 +2014,7 @@ def ajustar_visor(_e=None):
         global VW, VH
         VIS["aj"] = None
         larg = colC.winfo_width() - 36
-        sobra = colC.winfo_height() - 470   # cabeçalho e controles do visor + "Agora" (barra, tempo, botões) + histórico
+        sobra = colC.winfo_height() - 400   # controles do visor + "Agora" (barra/tempo/botões têm prioridade sobre o histórico)
         if larg < 100:
             return
         w = max(360, min(larg, int(sobra * 16 / 9)))
