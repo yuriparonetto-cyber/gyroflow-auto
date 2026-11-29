@@ -43,8 +43,8 @@ def definir_escala(root, base_w=1340, base_h=1080):
         import os
         if os.environ.get("GFA_TELA"):   # só para testes: simula outra tela ("1920x1080")
             sw, sh = (int(x) for x in os.environ["GFA_TELA"].split("x"))
-        teto = 1.0 if IS_MAC else max(1.0, root.winfo_fpixels("1i") / 96)   # Windows com zoom 125/150 %
-        ESC = max(0.55, min(teto, (sh - 120) / base_h, (sw - 60) / base_w))
+        # tela pequena: diminui até caber; tela grande (2K/4K): cresce até ~80 % da altura (no máximo 1,6×)
+        ESC = max(0.55, min((sh - 120) / base_h, (sw - 60) / base_w, max(1.0, min(1.6, sh * 0.8 / base_h))))
     except Exception:
         ESC = 1.0
     _F.clear()
@@ -370,7 +370,7 @@ def ask_event(root, padrao, desc, segundos=90, on_answer=None, bring_front=None)
     p.set("CARTÃO DETECTADO", ACC2, pulse=True)
     p.pack(anchor="w")
     label(b, "Evento novo", 24, TEXT, "bold").pack(anchor="w", pady=(14, 2))
-    label(b, desc, 13, MUTED, wraplength=490).pack(anchor="w")
+    label(b, desc, 13, MUTED, wraplength=px(490)).pack(anchor="w")
     caps(b, "Nome da pasta na área de trabalho").pack(anchor="w", pady=(20, 6))
     box, e = entry(b, padrao, 17)
     box.pack(fill="x")

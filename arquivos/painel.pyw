@@ -215,7 +215,7 @@ def confirmar(titulo, msg, ok_txt, cancel_txt="Cancelar", perigo=False):
     fim_var = tk.IntVar(value=0)
     c = V.Card(root, pad=26, radius=20, width=520, outline=ACC1 if not perigo else ERR, bg=BG)
     V.label(c.body, titulo, 19, TEXT, "bold").pack(anchor="w")
-    V.label(c.body, msg, 13, MUTED, wraplength=460).pack(anchor="w", pady=(8, 20))
+    V.label(c.body, msg, 13, MUTED, wraplength=px(460)).pack(anchor="w", pady=(8, 20))
     row = tk.Frame(c.body, bg=SURF)
     row.pack(fill="x")
 
@@ -440,7 +440,7 @@ c_ev = V.Card(grid, pad=20)
 c_ev.pack(fill="x")
 cap_ev = V.caps(c_ev.body, "Último evento")
 cap_ev.pack(anchor="w")
-lbl_ev = V.label(c_ev.body, "—", 17, TEXT, "bold", wraplength=250)
+lbl_ev = V.label(c_ev.body, "—", 17, TEXT, "bold", wraplength=px(250))
 lbl_ev.pack(anchor="w", pady=(8, 2))
 ev_links = tk.Frame(c_ev.body, bg=SURF)
 ev_links.pack(anchor="w", pady=(0, 10))
@@ -457,7 +457,7 @@ lnk_dest = V.label(dest_cab, "Trocar", 12, ACC2)
 lnk_dest.pack(side="right")
 dest_row = tk.Frame(c_ev.body, bg=SURF)
 dest_row.pack(anchor="w", pady=(4, 0))
-lbl_dest = V.label(dest_row, "—", 12, TEXT, wraplength=250)
+lbl_dest = V.label(dest_row, "—", 12, TEXT, wraplength=px(250))
 lbl_dest.pack(side="left")
 
 c_n = V.Card(grid, pad=20)
@@ -465,7 +465,7 @@ c_n.pack(fill="x", pady=(12, 0))
 V.caps(c_n.body, "Estabilizados").pack(anchor="w")
 lbl_n = V.label(c_n.body, "0", 30, TEXT, "bold")
 lbl_n.pack(anchor="w", pady=(4, 0))
-lbl_n_proj = V.label(c_n.body, "neste projeto", 12, MUTED, wraplength=230)
+lbl_n_proj = V.label(c_n.body, "neste projeto", 12, MUTED, wraplength=px(230))
 lbl_n_proj.pack(anchor="w")
 n_row = tk.Frame(c_n.body, bg=SURF)
 n_row.pack(anchor="w", pady=(12, 0))
@@ -501,7 +501,7 @@ def aj_resumo():
 
 
 lbl_aj1 = V.label(c_s.body, "", 13, TEXT, "bold")   # (resumo antigo; os controles agora ficam no próprio card)
-lbl_aj2 = V.label(c_s.body, "", 11, MUTED, wraplength=230)
+lbl_aj2 = V.label(c_s.body, "", 11, MUTED, wraplength=px(230))
 
 
 def montar_ajustes_inline():
@@ -740,7 +740,7 @@ def montar_cor():
     V.Button(bot, "Neutro", neutro, "ghost", size=12, height=32, padx=14).pack(side="left")
     V.Button(bot, "Aplicar nos prontos", nos_prontos, "ghost", size=12, height=32, padx=12).pack(side="right")
     V.label(corpo, "Ligado: cada vídeo estabilizado também sai com cor (*_COR.mp4).", 11, DIM,
-            wraplength=280).pack(anchor="w", pady=(10, 0))
+            wraplength=px(280)).pack(anchor="w", pady=(10, 0))
 
     def liga(on):
         COR_UI["ativa"] = on
@@ -1007,7 +1007,7 @@ def novo_evento():
     c = V.Card(root, pad=26, radius=20, width=520, outline=ACC1, bg=BG)
     V.label(c.body, "Novo evento", 19, TEXT, "bold").pack(anchor="w")
     V.label(c.body, f"Cria a pasta em {nome_curto(base_destino())}. Os próximos cartões vão direto para ela, sem perguntar.",
-            12, MUTED, wraplength=460).pack(anchor="w", pady=(4, 14))
+            12, MUTED, wraplength=px(460)).pack(anchor="w", pady=(4, 14))
     box, e = V.entry(c.body, "", 16)
     box.pack(fill="x")
     row = tk.Frame(c.body, bg=SURF)
