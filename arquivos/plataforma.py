@@ -402,3 +402,74 @@ def write_status(estado, detalhe="", **extra):
         os.replace(tmp, APP_DIR / "status.json")
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- monitor onde a janela está
+def tela_em(x, y):
+    """Tamanho (largura, altura) do monitor que contém o ponto (x, y) da tela, em pontos. None se não souber."""
+    try:
+        if IS_MAC:
+            return _tela_mac(x, y)
+        if IS_WIN:
+            import ctypes
+            from ctypes import wintypes
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+            u32 = ctypes.windll.user32
+            u32.MonitorFromPoint.restype = ctypes.c_void_p
+            u32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+            u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+            h = u32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if h and u32.GetMonitorInfoW(h, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                return (r.right - r.left, r.bottom - r.top)
+    except Exception:
+        pass
+    return None
+
+
+_OBJC = {}
+
+
+def _tela_mac(x, y):
+    import ctypes
+    import ctypes.util
+    import platform as _pf
+    if not _OBJC:
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        _OBJC.update(objc=objc)
+
+    class CGRect(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("w", ctypes.c_double), ("h", ctypes.c_double)]
+    objc = _OBJC["objc"]
+    sel = objc.sel_registerName
+
+    def manda(obj, nome, restype=ctypes.c_void_p, argtypes=(), *args):
+        f = ctypes.cast(objc.objc_msgSend, ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes))
+        return f(obj, sel(nome), *args)
+
+    def moldura(scr):
+        if _pf.machine() == "x86_64":   # struct grande volta por ponteiro escondido no Intel
+            f = ctypes.cast(objc.objc_msgSend_stret, ctypes.CFUNCTYPE(CGRect, ctypes.c_void_p, ctypes.c_void_p))
+            return f(scr, sel(b"frame"))
+        return manda(scr, b"frame", CGRect)
+    telas = manda(objc.objc_getClass(b"NSScreen"), b"screens")
+    n = manda(telas, b"count", ctypes.c_ulong)
+    if not n:
+        return None
+    rs = [moldura(manda(telas, b"objectAtIndex:", ctypes.c_void_p, (ctypes.c_ulong,), i)) for i in range(n)]
+    h0 = rs[0].h   # a tela principal define a origem (Cocoa conta de baixo para cima)
+    cy = h0 - y
+    for r in rs:
+        if r.x <= x < r.x + r.w and r.y <= cy < r.y + r.h:
+            return (int(r.w), int(r.h))
+    return None

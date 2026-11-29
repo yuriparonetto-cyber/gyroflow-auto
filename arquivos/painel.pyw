@@ -12,6 +12,7 @@ from pathlib import Path
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 import plataforma as P
+import previa as PV
 import visual as V
 from visual import BG, SURF, SURF2, LINE, TEXT, MUTED, DIM, ACC1, ACC2, OK, WARN, ERR, BLUE
 
@@ -34,7 +35,8 @@ def err_log():
     if _ERR_FH["f"] is None or _ERR_FH["f"].closed:
         _ERR_FH["f"] = open(ERR_LOG, "a")
     return _ERR_FH["f"]
-SEM_MOTOR = bool(os.environ.get("GFA_NO_ENGINE"))  # só para testes do visual
+SEM_MOTOR = bool(os.environ.get("GFA_NO_ENGINE"))
+DEPURA = bool(os.environ.get("GFA_DEPURA"))  # só para testes do visual
 motor = None
 pergunta_atual = {"id": None}
 
@@ -182,7 +184,9 @@ root = tk.Tk()
 root.withdraw()
 root.title("Gyroflow Auto")
 root.configure(bg=BG)
-root.minsize(1240, 820)
+V.definir_escala(root)   # telas menores (1920×1080, notebook): tudo diminui junto
+px = V.px
+root.minsize(px(1180), px(760))
 try:
     ICON = tk.PhotoImage(file=str(AQUI / "icone.png"))
     root.iconphoto(True, ICON)
@@ -272,7 +276,7 @@ if P.IS_MAC:
     root.bind_all("<Command-w>", lambda e: fechar_janela())
 
 wrap = tk.Frame(root, bg=BG)
-wrap.pack(fill="both", expand=True, padx=26, pady=(22, 16))
+wrap.pack(fill="both", expand=True, padx=px(26), pady=(px(22), px(16)))
 
 # ---- topo ----
 top = tk.Frame(wrap, bg=BG)
@@ -328,13 +332,13 @@ body = tk.Frame(wrap, bg=BG)
 body.pack(fill="both", expand=True)
 body.columnconfigure(1, weight=1)
 body.rowconfigure(0, weight=1)
-colE = tk.Frame(body, bg=BG, width=300)
-colE.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+colE = tk.Frame(body, bg=BG, width=px(300))
+colE.grid(row=0, column=0, sticky="nsew", padx=(0, px(16)))
 colE.pack_propagate(False)  # largura fixa: o visor fica com o resto
 colC = tk.Frame(body, bg=BG)
 colC.grid(row=0, column=1, sticky="nsew")
-colD = tk.Frame(body, bg=BG, width=320)
-colD.grid(row=0, column=2, sticky="nsew", padx=(16, 0))
+colD = tk.Frame(body, bg=BG, width=px(320))
+colD.grid(row=0, column=2, sticky="nsew", padx=(px(16), 0))
 colD.pack_propagate(False)
 
 # ---- AGORA ----
@@ -1335,6 +1339,24 @@ vcab = tk.Frame(vb, bg=SURF)
 vcab.pack(fill="x")
 lbl_vnome = V.label(vcab, "Nenhum vídeo selecionado", 14, TEXT, "bold")
 lbl_vnome.pack(side="left")
+
+
+def nome_visor(txt=None):
+    """Nome do vídeo no topo do visor: encurta com … quando não cabe (telas menores)."""
+    if txt is not None:
+        VIS["nome_cheio"] = txt
+    t = VIS.get("nome_cheio") or lbl_vnome.cget("text")
+    livre = vcab.winfo_width() - sum(w.winfo_reqwidth() + px(12) for w in (estab_box, btn_vestab)
+                                     if w.winfo_manager()) - px(28)
+    f = V.font(14, "bold")
+    if vcab.winfo_width() > 50 and f.measure(t) > livre:
+        while len(t) > 4 and f.measure(t + "…") > livre:
+            t = t[:-1]
+        t += "…"
+    lbl_vnome.config(text=t)
+
+
+vcab.bind("<Configure>", lambda e: nome_visor())
 lbl_vtag = V.label(vcab, "", 11, ACC2)
 lbl_vtag.pack(side="left", padx=(10, 0))
 def estabilizar_do_visor():
@@ -1356,6 +1378,7 @@ def estabilizar_do_visor():
 
 
 btn_vestab = V.Button(vcab, "▶  Estabilizar este", estabilizar_do_visor, "primary", size=11, height=28, padx=12)
+
 estab_box = tk.Frame(vcab, bg=SURF)   # chave "Prévia estabilizada" (só para vídeo ainda não estabilizado)
 
 
@@ -1517,27 +1540,78 @@ def limpar_proxies(manter=60):
 # O Gyroflow calcula a correção de cada quadro (rápido, sem renderizar) com os ajustes atuais; o visor aplica
 # essa rotação quadro a quadro (lente olho de peixe -> plana) com o filtro v360 do ffmpeg.
 # Eixos e lente medidos com fluxo óptico contra o export do Gyroflow (tira ~3/4 do tremido na prévia).
-ESTAB = {"ligada": True, "dados": {}, "calc": set()}
-LENTE_FOV, HFOV_SAIDA = 178, 108   # lente olho de peixe; largura vista na saída (como o export, sem cortar)
+ESTAB = {"ligada": True, "dados": {}, "calc": set(), "lente": {}}
 
 
-def _q_mul(a, b):
-    w1, x1, y1, z1 = a
-    w2, x2, y2, z2 = b
-    return (w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2)
+AREA_PREVIA = P.GYRO_DATA / "GyroflowAuto_previa"
+GF_LINKS = {}
 
 
-def _rotvec(q):
-    import math
-    n = math.sqrt(sum(v * v for v in q)) or 1.0
-    w, x, y, z = (v / n for v in q)
-    if w < 0:
-        w, x, y, z = -w, -x, -y, -z
-    ang = 2 * math.acos(min(1.0, w))
-    s_ = math.sqrt(max(1e-12, 1 - w * w))
-    k = math.degrees(ang) / s_
-    return (x * k, y * k, z * k)
+def _no_gyroflow(f):
+    """O vídeo dentro da pasta do Gyroflow (o da App Store só lê lá): link no mesmo disco, senão cópia.
+    Fica enquanto o vídeo está no visor (a prévia do Gyroflow usa de novo)."""
+    f = Path(f)
+    if not P.IS_MAC or str(f).startswith(str(P.GYRO_DATA)):
+        return f
+    AREA_PREVIA.mkdir(parents=True, exist_ok=True)
+    t = AREA_PREVIA / f.name
+    if not t.exists():
+        try:
+            os.link(f, t)
+        except OSError:
+            shutil.copy2(f, t)
+    GF_LINKS[str(f)] = t
+    return t
+
+
+def _soltar_links(manter=None):
+    """Apaga os links/cópias de vídeos que saíram do visor."""
+    for k, t in list(GF_LINKS.items()):
+        if k != manter:
+            GF_LINKS.pop(k, None)
+            try:
+                Path(t).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _limpar_area_previa():
+    try:
+        for t in AREA_PREVIA.iterdir():
+            if t.is_dir() and t.name.startswith("seq_"):
+                shutil.rmtree(t, ignore_errors=True)
+            elif t.suffix.lower() in (".mp4", ".mov", ".json", ".gyroflow", ".tmp", ".png"):
+                t.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+threading.Thread(target=_limpar_area_previa, daemon=True).start()   # restos de uma sessão anterior
+
+
+def gyro_sequencia(f, ini_ms, aj, pasta):
+    """Começa o render do próprio Gyroflow a partir de ini_ms, em imagens pequenas (960 px) gravadas uma a uma,
+    para o visor tocar enquanto ele ainda está renderizando. É a estabilização final de verdade."""
+    import gyroflow_auto as GA
+    cfg = GA.load_json(GA.CONFIG_FILE, GA.DEFAULT_CONFIG)
+    cfg.update(aj)
+    src = _no_gyroflow(f)
+    info = GA.probe(src)
+    fim = min(info.get("duration", 0) * 1000 or ini_ms + 180000, ini_ms + 180000)
+    preset, _ = GA.build_preset(cfg, info, pasta, "pv_%05d.png", src, trim=(ini_ms, fim))
+    p = json.loads(preset)
+    o = p["output"]
+    ow, oh = o.get("output_width") or 1920, o.get("output_height") or 1080
+    k = int(os.environ.get("GFA_PV_LADO", "640")) / max(ow, oh)
+    o.update(output_width=int(ow * k) // 2 * 2, output_height=int(oh * k) // 2 * 2, codec="PNG Sequence",
+             audio=False, interpolation="Bilinear")
+    for x in ("encoder_options", "bitrate", "pixel_format", "codec_options"):
+        o.pop(x, None)
+    stb = p.setdefault("stabilization", {})
+    sp = [x for x in (stb.get("smoothing_params") or []) if x.get("name") != "trim_range_only"]
+    stb["smoothing_params"] = sp + [{"name": "trim_range_only", "value": 0.0}]   # suaviza olhando o vídeo todo
+    return subprocess.Popen([P.find_gyroflow(cfg), str(src), "--preset", json.dumps(p), "-f"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def calcular_estab(fonte, ao_terminar, ajustes=None, forcar=False):
@@ -1551,10 +1625,13 @@ def calcular_estab(fonte, ao_terminar, ajustes=None, forcar=False):
                             .encode()).hexdigest()[:16]
     except OSError:
         return
-    cache = PROXY_DIR / f"giro_{chave}.json"
-    if cache.exists():
+    cache = PROXY_DIR / f"giro2_{chave}.json"
+    chave_l = hashlib.md5(f"{f}:{f.stat().st_size}:{f.stat().st_mtime}".encode()).hexdigest()[:16]
+    cache_l = PROXY_DIR / f"lente_{chave_l}.json"
+    if cache.exists() and cache_l.exists():
         try:
             ESTAB["dados"][str(f)] = [tuple(x) for x in json.loads(cache.read_text())]
+            ESTAB["lente"][str(f)] = json.loads(cache_l.read_text()).get("lente")
             root.after(0, ao_terminar)
             return
         except Exception:
@@ -1573,33 +1650,31 @@ def calcular_estab(fonte, ao_terminar, ajustes=None, forcar=False):
             gy = P.find_gyroflow(cfg)
             area = P.GYRO_DATA / "GyroflowAuto_previa"
             area.mkdir(parents=True, exist_ok=True)
-            src = f
-            if P.IS_MAC and not str(f).startswith(str(P.GYRO_DATA)):
-                # o Gyroflow da App Store só lê dentro da pasta dele: link (mesmo disco) ou cópia temporária
-                temp = area / f.name
-                if not temp.exists():
-                    try:
-                        os.link(f, temp)
-                    except OSError:
-                        shutil.copy2(f, temp)
-                src = temp
+            src = _no_gyroflow(f)
             info = GA.probe(src)
             preset, _params = GA.build_preset(cfg, info, area, "x.mp4", src)
             saida = area / f"meta_{chave}.json"
             campos = ("{ 'original': { 'gyroscope': false, 'accelerometer': false, 'quaternion': true, "
                       "'euler_angles': false }, 'stabilized': { 'quaternion': true, 'euler_angles': false }, "
-                      "'zooming': { 'minimal_fovs': false, 'fovs': false, 'focal_length': false } }")
+                      "'zooming': { 'minimal_fovs': false, 'fovs': true, 'focal_length': false } }")
+            if not cache_l.exists():   # perfil da lente (o mesmo que o Gyroflow usa na exportação): uma vez por vídeo
+                proj = area / "x.gyroflow"
+                proj.unlink(missing_ok=True)
+                subprocess.run([gy, str(src), "--preset", preset, "--export-project", "1"], capture_output=True, timeout=300)
+                lente = PV.lente_do_projeto(PV.carregar_projeto(proj))
+                proj.unlink(missing_ok=True)
+                PROXY_DIR.mkdir(parents=True, exist_ok=True)
+                cache_l.write_text(json.dumps({"lente": lente}))
+            lente = json.loads(cache_l.read_text()).get("lente")
+            ESTAB["lente"][str(f)] = lente
+            if lente:   # mapa da lente pronto antes de mostrar (fica guardado)
+                pw, ph = _tam_previa(lente["w"], lente["h"])
+                PV.mapas_lente(lente, pw, ph, P.LUT_DIR)
             subprocess.run([gy, str(src), "--preset", preset, "--export-metadata", f"3:{saida}",
                             "--export-metadata-fields", campos], capture_output=True, timeout=300)
             d = sorted(json.loads(saida.read_text(encoding="utf-8")), key=lambda x: x["frame"])
             saida.unlink(missing_ok=True)
-            pts = []
-            for x in d:
-                o, st = x.get("org_quat"), x.get("stab_quat")
-                if not o or not st:
-                    continue
-                rv = _rotvec(_q_mul((o[0], -o[1], -o[2], -o[3]), st))
-                pts.append((round(x["timestamp_ms"], 2), round(-rv[1], 4), round(rv[0], 4), round(-rv[2], 4)))
+            pts = PV.pontos_do_metadata(d)
             if pts:
                 PROXY_DIR.mkdir(parents=True, exist_ok=True)
                 cache.write_text(json.dumps(pts))
@@ -1609,11 +1684,6 @@ def calcular_estab(fonte, ao_terminar, ajustes=None, forcar=False):
             print("prévia estabilizada:", e, file=sys.stderr)
         finally:
             ESTAB["calc"].discard(str(f))
-            if temp is not None and temp.exists() and temp.stat().st_nlink >= 1 and temp != f:
-                try:
-                    temp.unlink()
-                except OSError:
-                    pass
         root.after(0, ao_terminar)
     threading.Thread(target=tarefa, daemon=True).start()
 
@@ -1633,14 +1703,20 @@ def _angulo_em(pts, ms):
     return pts[i][1:]
 
 
-def filtro_estab(inicio_ms, tocar):
-    """v360 com a rotação do ponto de início; tocando, um sendcmd manda só as diferenças (o filtro soma)."""
+def _tam_previa(sw, sh):
+    """Tamanho em que a prévia entra no filtro (o mesmo do proxy)."""
+    return PROXY_W, int(round(PROXY_W * sh / sw / 2)) * 2
+
+
+def filtro_estab(inicio_ms, tocar, antes=""):
+    """Prévia estabilizada: perfil da lente + giro + zoom do Gyroflow, na proporção escolhida (sem cortar)."""
     pts = _estab_ativa()
     if not pts:
         return ""
     import math
-    y, p_, r = _angulo_em(pts, inicio_ms)
-    sw, sh = VIS.get("tam") or (4, 3)
+    f0 = VIS["fontes"][0]
+    lente = ESTAB["lente"].get(f0)
+    sw, sh = VIS.get("tam") or ((lente["w"], lente["h"]) if lente else (4, 3))
     prop = ajustes_atuais().get("proporcao") or "original"
     ow, oh = sw, sh
     if prop != "original":
@@ -1655,23 +1731,17 @@ def filtro_estab(inicio_ms, tocar):
     else:
         w, h = int(VH * asp), VH
     w, h = w // 2 * 2, h // 2 * 2
-    hf = 2 * math.degrees(math.atan(math.tan(math.radians(HFOV_SAIDA / 2)) * (ow / sw)))
-    vf_ = 2 * math.degrees(math.atan(math.tan(math.radians(hf / 2)) * h / w))
-    base = (f"v360@g=input=fisheye:output=flat:id_fov={LENTE_FOV}:h_fov={hf:.2f}:v_fov={vf_:.2f}:w={w}:h={h}"
-            f":interp=line:yaw={y}:pitch={p_}:roll={r},pad={VW}:{VH}:(ow-iw)/2:(oh-ih)/2")
-    if not tocar:
-        return base
-    import bisect
-    i = bisect.bisect_left(pts, (inicio_ms,))
-    linhas, ant = [], (y, p_, r)
-    for t, a, b, c in pts[i:]:
-        d = (a - ant[0], b - ant[1], c - ant[2])
-        ant = (a, b, c)
-        linhas.append(f"{(t - inicio_ms) / 1000:.4f} [enter] v360@g yaw {d[0]:.4f}, [enter] v360@g pitch {d[1]:.4f}, "
-                      f"[enter] v360@g roll {d[2]:.4f};")
-    arq = P.LUT_DIR / "visor_giro.txt"
-    arq.write_text("\n".join(linhas), encoding="utf-8")
-    return f"sendcmd=f={arq.name}," + base
+    mapas, esc = None, None
+    if lente:
+        esc = _tam_previa(sw, sh)
+        try:
+            mapas = PV.mapas_lente(lente, esc[0], esc[1], P.LUT_DIR)
+        except Exception:
+            mapas = None
+    if not mapas:   # sem perfil de lente: olho de peixe genérico
+        lente = {"fx": sw / 2 / math.tan(math.radians(54))}
+    return PV.filtro(pts, lente, mapas, inicio_ms, w, h, ow, oh, tocar, P.LUT_DIR / "visor_giro.txt",
+                     pad=(VW, VH), escala=esc, antes=antes)
 
 
 def v_entrada():
@@ -1681,10 +1751,15 @@ def v_entrada():
     return _entrada_de(VIS["fontes"])
 
 
-def v_filtro(tocar=False, inicio=None):
-    est = filtro_estab(VIS["pos"] if inicio is None else inicio, tocar)
-    vf = (est + ",format=rgb24") if est else (f"scale={VW}:{VH}:force_original_aspect_ratio=decrease:flags=bilinear,"
+def v_filtro(tocar=False, inicio=None, antes=""):
+    est = filtro_estab(VIS["pos"] if inicio is None else inicio, tocar, antes)
+    vf = (est + ",format=rgb24") if est else ((antes + "," if antes else "") + f"scale={VW}:{VH}:force_original_aspect_ratio=decrease:flags=bilinear,"
                                                f"pad={VW}:{VH}:(ow-iw)/2:(oh-ih)/2,format=rgb24")
+    return vf + _lut_visor()
+
+
+def _lut_visor():
+    vf = ""
     lut = lut_da_camera(Path(VIS["fontes"][0]).name)
     pronto = COR_UI.get("luts", {}).get(str(lut)) if COR_UI.get("ativa") else None
     if pronto and Path(pronto).exists():
@@ -1713,6 +1788,15 @@ def v_mostra(dados):
 def v_para():
     VIS["tocando"] = False
     VIS["gen"] += 1
+    gp = (VIS.get("gf_reg") or {}).pop("proc", None)
+    if gp is not None and gp.poll() is None:
+        try:
+            gp.kill()
+        except Exception:
+            pass
+    pasta = VIS.pop("gf_pasta", None)
+    if pasta:
+        threading.Thread(target=lambda: (time.sleep(0.5), shutil.rmtree(pasta, ignore_errors=True)), daemon=True).start()
     p = VIS["proc"]
     VIS["proc"] = None
     if p and p.poll() is None:
@@ -1723,20 +1807,25 @@ def v_para():
     btn_vplay.set_text("▶  Tocar")
 
 
-def v_quadro():
+def v_quadro(ao_fim=None):
     if not VIS["fontes"]:
+        if ao_fim:
+            ao_fim()
         return
     g, ms = VIS["gen"], VIS["pos"]
+    vf = v_filtro(inicio=ms)
 
     def tarefa():
         try:
             r = subprocess.run([P.tool("ffmpeg"), "-v", "error", *_hw(), "-ss", f"{ms / 1000:.3f}", *v_entrada(),
-                                "-frames:v", "1", "-vf", v_filtro(), "-f", "image2pipe", "-vcodec", "ppm", "-"],
+                                "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-vcodec", "ppm", "-"],
                                capture_output=True, timeout=30, cwd=str(P.LUT_DIR))
             if r.stdout and g == VIS["gen"]:
                 root.after(0, lambda: v_mostra(r.stdout))
         except Exception:
             pass
+        if ao_fim:
+            root.after(0, ao_fim)
     threading.Thread(target=tarefa, daemon=True).start()
 
 
@@ -1747,12 +1836,14 @@ def v_tocar():
         v_para()
         v_quadro()
         return
+    if _estab_ativa():
+        return v_tocar_gyro()
     v_para()
     VIS["tocando"] = True
     g, fps = VIS["gen"], 30
     btn_vplay.set_text("❚❚  Pausar")
     p = subprocess.Popen([P.tool("ffmpeg"), "-v", "error", *_hw(), "-ss", f"{VIS['pos'] / 1000:.3f}", *v_entrada(),
-                          "-vf", f"fps={fps}," + v_filtro(True, VIS["pos"]), "-f", "image2pipe", "-vcodec", "ppm", "-"],
+                          "-vf", v_filtro(True, VIS["pos"], f"fps={fps}"), "-f", "image2pipe", "-vcodec", "ppm", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(P.LUT_DIR), bufsize=0)
     VIS["proc"] = p
     import collections
@@ -1805,6 +1896,133 @@ def v_tocar():
     passo()
 
 
+def v_tocar_gyro():
+    """Tocar com a prévia estabilizada: o próprio Gyroflow renderiza a partir da agulha (imagens pequenas,
+    uma a uma) e o visor toca enquanto ele renderiza — igual ao vídeo final, sem tremidas."""
+    import collections
+    v_para()
+    VIS["tocando"] = True
+    g = VIS["gen"]
+    btn_vplay.set_text("❚❚  Pausar")
+    f0, aj, ini = VIS["fontes"][0], ajustes_atuais(), VIS["pos"]
+    pts = _estab_ativa()
+    dt = (pts[-1][0] - pts[0][0]) / max(1, len(pts) - 1) if pts and len(pts) > 1 else 1000 / 30   # ms por quadro
+    pular = max(1, round((1000 / dt) / 30))   # 60 qps -> mostra 1 de cada 2
+    fps = (1000 / dt) / pular
+    pasta = AREA_PREVIA / f"seq_{os.getpid()}_{g}"
+    shutil.rmtree(pasta, ignore_errors=True)
+    pasta.mkdir(parents=True, exist_ok=True)
+    VIS["gf_pasta"] = pasta
+    reg = VIS.setdefault("gf_reg", {})
+    est = {"fim": False}
+    quadros = collections.deque()
+    tam = VW * VH * 3
+    cab = b"P6\n%d %d\n255\n" % (VW, VH)
+    vf = (f"scale={VW}:{VH}:force_original_aspect_ratio=decrease:flags=bilinear,"
+          f"pad={VW}:{VH}:(ow-iw)/2:(oh-ih)/2,format=rgb24" + _lut_visor())
+    ff = subprocess.Popen([P.tool("ffmpeg"), "-v", "error", "-f", "image2pipe", "-c:v", "png", "-framerate", f"{fps:.3f}",
+                           "-i", "-", "-vf", vf, "-f", "image2pipe", "-vcodec", "ppm", "-"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          cwd=str(P.LUT_DIR), bufsize=0)
+    VIS["proc"] = ff
+
+    def alimenta():   # passa as imagens do Gyroflow para o ffmpeg, na ordem, e apaga as já usadas
+        try:
+            gp = gyro_sequencia(f0, ini, aj, pasta)
+        except Exception as e:
+            print("prévia Gyroflow:", e, file=sys.stderr)
+            gp = None
+        reg["proc"] = gp
+        if VIS["gen"] != g and gp:
+            gp.kill()
+        i, parado = 1, False
+        try:
+            while gp and VIS["gen"] == g:
+                a = pasta / f"pv_{i:05d}.png"
+                vivo = gp.poll() is None
+                if not a.exists():
+                    if not vivo:
+                        break
+                    time.sleep(0.01)
+                    continue
+                if vivo and not (pasta / f"pv_{i + 2:05d}.png").exists():
+                    time.sleep(0.01)   # espera a imagem terminar de ser gravada
+                    continue
+                if (i - 1) % pular == 0:
+                    ff.stdin.write(a.read_bytes())
+                if DEPURA and i % 30 == 0:
+                    print(f"[giro] {time.perf_counter():.2f} i={i} parado={parado} fila={len(quadros)}", file=sys.stderr, flush=True)
+                a.unlink(missing_ok=True)
+                i += 1
+                adiante = (pasta / f"pv_{i + 240:05d}.png").exists()   # não deixa juntar imagens demais no disco
+                if vivo and adiante and not parado:
+                    P.suspend(gp, True)
+                    parado = True
+                elif parado and not (pasta / f"pv_{i + 120:05d}.png").exists():
+                    P.suspend(gp, False)
+                    parado = False
+        except Exception:
+            pass
+        finally:
+            if parado and gp:
+                P.suspend(gp, False)
+            try:
+                ff.stdin.close()
+            except Exception:
+                pass
+
+    def le():
+        ler, n = ff.stdout.read, 0
+        while VIS["gen"] == g:
+            h = ler(len(cab))
+            px_ = ler(tam) if len(h) == len(cab) else b""
+            while px_ and len(px_) < tam:
+                mais = ler(tam - len(px_))
+                if not mais:
+                    break
+                px_ += mais
+            if len(px_) < tam:
+                break
+            while len(quadros) > 45 and VIS["gen"] == g:
+                time.sleep(0.005)
+            quadros.append((ini + n * pular * dt, h + px_))
+            n += 1
+        est["fim"] = True
+    threading.Thread(target=alimenta, daemon=True).start()
+    threading.Thread(target=le, daemon=True).start()
+    rel = {"t0": None, "n": 0}
+
+    def passo():
+        if VIS["gen"] != g:
+            return
+        agora = time.perf_counter()
+        if quadros and (rel["t0"] is not None or len(quadros) >= 8 or est["fim"]):   # junta um pouquinho antes de tocar
+            if rel["t0"] is None:
+                rel["t0"], rel["n"] = agora, 0
+                lbl_estab.config(text="Prévia do Gyroflow", fg=TEXT)
+            devido = int((agora - rel["t0"]) * fps)
+            while len(quadros) > 1 and rel["n"] < devido:
+                quadros.popleft()
+                rel["n"] += 1
+            pos, d = quadros.popleft()
+            rel["n"] += 1
+            v_mostra(d)
+            VIS["pos"] = min(VIS["dur"], pos)
+            if rel["n"] % 3 == 0:
+                v_desenha()
+            prox = rel["t0"] + rel["n"] / fps
+            root.after(max(1, int((prox - time.perf_counter()) * 1000)), passo)
+        elif est["fim"] and not quadros:
+            v_para()
+            lbl_estab.config(text="Prévia estabilizada", fg=TEXT)
+        else:
+            if rel["t0"] is not None:
+                rel["t0"] = None   # esperando o Gyroflow: o relógio para
+            lbl_estab.config(text="preparando prévia do Gyroflow…", fg=MUTED)
+            root.after(30, passo)
+    passo()
+
+
 def v_ir(ms):
     VIS["pos"] = max(0.0, min(VIS["dur"], ms))
     tocando = VIS["tocando"]
@@ -1843,6 +2061,22 @@ def v_arrasta(e):
     else:
         VIS["pos"] = ms
     v_desenha()
+    v_espiar()
+
+
+def v_espiar():
+    """Arrastando a agulha: mostra o quadro de onde ela está (um de cada vez, sempre o mais recente)."""
+    if VIS.get("espiando"):
+        VIS["espiar_de_novo"] = True
+        return
+    VIS["espiando"] = True
+    VIS["espiar_de_novo"] = False
+
+    def fim():
+        VIS["espiando"] = False
+        if VIS.get("espiar_de_novo") and ARR["modo"]:
+            v_espiar()
+    v_quadro(fim)
 
 
 def v_solta(e):
@@ -1865,9 +2099,11 @@ def visor_carregar(fontes, nome, item=None, par=None, chave=None):
     if MODO["m"] != "com prévia":
         return   # modo Automático: sem visor, não gasta nada
     v_para()
+    _soltar_links(str(fontes[0]) if fontes and len(fontes) == 1 else None)
     VIS["tam"] = None
     if (chave or "").startswith(("pend:", "solto:")):
         btn_vestab.pack(side="right")
+        root.after(20, nome_visor)
     else:
         btn_vestab.pack_forget()
     fontes = [str(f) for f in fontes if Path(f).exists()]
@@ -1875,13 +2111,13 @@ def visor_carregar(fontes, nome, item=None, par=None, chave=None):
                auto=(item or {}).get("corte_auto"), modo="estab")
     if not fontes:
         tela_v.config(image=VIS["vazio"], text="O vídeo ainda não foi copiado")
-        lbl_vnome.config(text=nome)
+        nome_visor(nome)
         return
     chave_ini = chave
     VIS["dur"] = 1000.0
     VIS["dur_ok"] = False
     v_desenha()
-    lbl_vnome.config(text=nome)
+    nome_visor(nome)
     tela_v.config(image=VIS["vazio"], text="carregando…")
 
     def mede():
@@ -1909,6 +2145,7 @@ def _visor_pronto(dur):
     bruto = len(VIS["fontes"]) == 1 and not (par and par[0] and str(par[0]) == VIS["fontes"][0])
     if bruto:
         estab_box.pack(side="right", padx=(0, 10))
+        root.after(20, nome_visor)
         f0, ch0 = VIS["fontes"][0], VIS.get("chave")
         if f0 not in ESTAB["dados"]:
             lbl_estab.config(text="calculando giro…", fg=MUTED)
@@ -1950,7 +2187,7 @@ def _visor_pronto(dur):
             VIS["in"], VIS["out"] = float(mk[0]), float(min(mk[1], dur))
     VIS["pos"] = VIS["in"]
     VIS["in_d"] = VIS["out_d"] = VIS["in"]   # a barra roxa "abre" do início até o fim
-    lbl_vnome.config(text=nome)
+    nome_visor(nome)
     cortavel = corte_ligado() and not (item and item.get("estado") in ("estabilizando", "aplicando cor", "juntando"))
     lbl_vtag.config(text=("na fila" if item else ("estabilizado" if par else "")))
     solto = (VIS.get("chave") or "").startswith(("pend:", "solto:"))
@@ -2114,11 +2351,11 @@ def ajustar_visor(_e=None):
     def faz():
         global VW, VH
         VIS["aj"] = None
-        larg = colC.winfo_width() - 36
-        sobra = colC.winfo_height() - 400   # controles do visor + "Agora" (barra/tempo/botões têm prioridade sobre o histórico)
+        larg = colC.winfo_width() - px(36)
+        sobra = colC.winfo_height() - px(400)   # controles do visor + "Agora" (barra/tempo/botões têm prioridade sobre o histórico)
         if larg < 100:
             return
-        w = max(360, min(larg, int(sobra * 16 / 9)))
+        w = max(px(360), min(larg, int(sobra * 16 / 9)))
         w -= w % 4
         h = (w * 9 // 16) // 2 * 2
         if (w, h) == (VW, VH):
@@ -2150,7 +2387,7 @@ lnk_todos.pack(side="right")
 lnk_todos.bind("<Button-1>", lambda e: estabilizar_pendentes())
 vl_area = tk.Frame(vids_card.body, bg=SURF)
 vl_area.pack(fill="both", expand=True, pady=(8, 0))
-vl_cv = tk.Canvas(vl_area, bg=SURF, highlightthickness=0, bd=0, width=250)
+vl_cv = tk.Canvas(vl_area, bg=SURF, highlightthickness=0, bd=0, width=px(250))
 vl_cv.pack(side="left", fill="both", expand=True)
 vl_in = tk.Frame(vl_cv, bg=SURF)
 vl_win = vl_cv.create_window(0, 0, window=vl_in, anchor="nw")
@@ -2227,7 +2464,7 @@ def atualizar_lista():
 
         if it.get("pend"):
             bx = tk.Frame(row, bg=bgc)
-            bx.place(relx=1.0, x=-8, rely=0.5, anchor="e")
+            bx.place(relx=1.0, x=-8, rely=1.0, y=-px(5), anchor="se")   # na linha do estado: não cobre o nome
             V.label(bx, "✕", 12, DIM, bg=bgc).pack(side="right", padx=(8, 0))
             bx.winfo_children()[-1].bind("<Button-1>", lambda e, x=it["pend"]: tirar_pendente(x))
             ini = V.label(bx, "▶ Estabilizar", 11, OK, bg=bgc)
@@ -2244,7 +2481,7 @@ def atualizar_lista():
                     pedir_remocao(fi["id"])
                     toast(f"Removendo {fi.get('nome', '')}…")
             x = V.label(row, "Remover", 11, ERR, bg=bgc)
-            x.place(relx=1.0, x=-10, rely=0.5, anchor="e")
+            x.place(relx=1.0, x=-10, rely=1.0, y=-px(5), anchor="se")
             x.bind("<Button-1>", tirar)
         def hover(on, row=row, ls=(l1, l2), sel=sel):
             if sel:
@@ -2797,9 +3034,68 @@ except Exception:
     pass
 ligar_motor()
 root.update_idletasks()
-W, H = 1340, max(760, min(max(1000, root.winfo_reqheight()), root.winfo_screenheight() - 80))
+_TW, _TH = ((int(x) for x in os.environ["GFA_TELA"].split("x")) if os.environ.get("GFA_TELA")
+            else (root.winfo_screenwidth(), root.winfo_screenheight()))
+W = min(px(1340), _TW - 40)
+H = max(px(760), min(max(px(1000), root.winfo_reqheight()), _TH - 80))
 root.geometry(f"{W}x{H}+{(root.winfo_screenwidth() - W) // 2}+{max(30, (root.winfo_screenheight() - H) // 3)}")
 root.deiconify()
+
+
+# ---- monitor: ao levar a janela para outra tela, tudo se reajusta ao tamanho dela ----
+@V.ao_reescalar
+def _layout_escala():
+    root.minsize(px(1180), px(760))
+    wrap.pack_configure(padx=px(26), pady=(px(22), px(16)))
+    colE.configure(width=px(300))
+    colD.configure(width=px(320))
+    colE.grid_configure(padx=(0, px(16)))
+    colD.grid_configure(padx=(px(16), 0))
+    vl_cv.configure(width=px(250))
+    VIS["vazio"] = tk.PhotoImage(width=VW, height=VH)
+    root.after(50, ajustar_visor)
+    root.after(80, nome_visor)
+    try:
+        atualizar_lista(forcar=True)
+    except TypeError:
+        atualizar_lista()
+    except Exception:
+        pass
+
+
+TELA = {"atual": None, "id": None}
+
+
+def conferir_tela():
+    TELA["id"] = None
+    if os.environ.get("GFA_TELA"):
+        return
+    x = root.winfo_rootx() + root.winfo_width() // 2
+    y = root.winfo_rooty() + root.winfo_height() // 2
+    t = P.tela_em(x, y)
+    if not t or t == TELA["atual"]:
+        return
+    TELA["atual"] = t
+    novo = V.calcular_escala(*t)
+    if abs(novo - V.ESC) < 0.04:
+        return
+    V.aplicar_escala(novo)
+    W2 = min(px(1340), t[0] - 40)
+    H2 = max(px(760), min(px(1000), t[1] - 80))
+    root.geometry(f"{W2}x{H2}")
+
+
+def _janela_mexeu(e):
+    if e.widget is root:
+        if TELA["id"]:
+            root.after_cancel(TELA["id"])
+        TELA["id"] = root.after(450, conferir_tela)   # espera parar de arrastar
+
+
+root.bind("<Configure>", _janela_mexeu, add="+")
+root.after(600, conferir_tela)
+if os.environ.get("GFA_MOVER"):   # só para testes: leva a janela para outro ponto da tela
+    root.after(4000, lambda: root.geometry("+" + os.environ["GFA_MOVER"].replace(",", "+")))
 atualizar()
 root.after(300, loop)
 root.after(50, anima)
@@ -2812,6 +3108,98 @@ _demo = {"evento": lambda: novo_evento(),
                          cor_luts_em_fundo())}
 _demo["visor"] = lambda: (lambda its: its and visor_carregar(its[0]["fontes"], its[0]["nome"], its[0]["item"],
                                                          its[0].get("par"), its[0]["chave"]))(itens_do_projeto())
+def _teste_previa():   # só para testes (GFA_DEMO=teste_previa)
+    log_ = lambda *m: print("[teste]", *m, file=sys.stderr, flush=True)
+    cont = {"n": 0}
+    orig = globals()["v_mostra"]
+
+    def conta(d):
+        cont["n"] += 1
+        orig(d)
+    globals()["v_mostra"] = conta
+    ver_no_visor([os.environ["GFA_TESTE_VIDEO"]]) if os.environ.get("GFA_TESTE_VIDEO") else _demo["visor"]()
+    t0 = time.time()
+
+    def passo1():
+        f0 = VIS["fontes"][0] if VIS["fontes"] else None
+        if f0 not in ESTAB["dados"]:
+            return root.after(500, passo1)
+        log_(f"giro pronto em {time.time() - t0:.1f}s, lente={bool(ESTAB['lente'].get(f0))}, pontos={len(ESTAB['dados'][f0])}")
+        v_ir(65000)
+        root.after(4000, passo2)
+
+    def passo2():
+        cont["n"] = 0
+        ARR["modo"] = "pos"
+        t1 = time.time()
+
+        def mexe(i=0):
+            if i < 40:
+                VIS["pos"] = 65000 + i * 500
+                v_desenha()
+                v_espiar()
+                return root.after(50, lambda: mexe(i + 1))
+            ARR["modo"] = None
+            log_(f"arrastando 2 s: {cont['n']} quadros mostrados ({cont['n'] / (time.time() - t1):.1f}/s)")
+            root.after(1500, passo3)
+        mexe()
+
+    def passo3():
+        f0 = VIS["fontes"][0]
+        antes = ESTAB["dados"][f0]
+        base = AJ_ATUAL["f"]
+        AJ_ATUAL["f"] = lambda: dict(base(), suavidade_pct=10)
+        t2 = time.time()
+        agendar_previa()
+
+        def espera():
+            if ESTAB["dados"].get(f0) is antes and time.time() - t2 < 30:
+                return root.after(200, espera)
+            log_(f"mudou a uniformidade -> prévia nova em {time.time() - t2:.1f}s (dados {'mudaram' if ESTAB['dados'].get(f0) is not antes else 'NÃO mudaram'})")
+        espera()
+    passo1()
+
+
+_demo["teste_previa"] = _teste_previa
+
+
+def _teste_tocar():   # só para testes (GFA_DEMO=teste_tocar): grava os quadros mostrados tocando
+    pasta = Path(os.environ["GFA_QUADROS"])
+    pasta.mkdir(parents=True, exist_ok=True)
+    orig = globals()["v_mostra"]
+    cont = {"n": 0}
+
+    def grava(d):
+        if VIS["tocando"]:
+            cont["n"] += 1
+            (pasta / f"{int(VIS['pos']):07d}.ppm").write_bytes(d)
+        orig(d)
+    globals()["v_mostra"] = grava
+    base = AJ_ATUAL["f"]
+    AJ_ATUAL["f"] = lambda: dict(base(), suavidade_pct=int(os.environ.get("GFA_U", "31")), corte_vel=50, corte_estatico=False, correcao_lente=100,
+                                 horizonte=False, proporcao="original")
+    ver_no_visor([os.environ["GFA_TESTE_VIDEO"]])
+
+    def espera():
+        f0 = VIS["fontes"][0] if VIS["fontes"] else None
+        if f0 not in ESTAB["dados"] or not VIS.get("dur_ok") or not (VIS.get("proxy") and Path(VIS["proxy"]).exists()):
+            return root.after(500, espera)
+        print("[teste] proxy", VIS.get("proxy"), "tam", VIS.get("tam"), "VW", VW, VH, file=sys.stderr, flush=True)
+        VIS["pos"] = float(os.environ.get("GFA_POS", "150000"))
+        t0 = time.time()
+        v_tocar()
+
+        def primeiro():
+            if cont["n"] == 0:
+                return root.after(50, primeiro)
+            print(f"[teste] primeiro quadro em {time.time() - t0:.1f}s", file=sys.stderr, flush=True)
+            root.after(int(os.environ.get("GFA_TEMPO", "4000")),
+                       lambda: (v_para(), print("[teste] quadros", cont["n"], file=sys.stderr, flush=True)))
+        primeiro()
+    espera()
+
+
+_demo["teste_tocar"] = _teste_tocar
 if os.environ.get("GFA_GEOM"):  # só para testar tamanhos de janela
     root.geometry(os.environ["GFA_GEOM"])
 if os.environ.get("GFA_DEMO") in _demo:  # só para conferir o visual

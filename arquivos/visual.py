@@ -3,6 +3,7 @@ Gyroflow Auto — kit visual (painel escuro, cards arredondados, botões, barra 
 Só tkinter, sem nada para instalar. Usado pelo painel e pela janela de evento novo.
 """
 import sys
+import weakref
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -31,6 +32,61 @@ def mix(c1, c2, t):
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
 
 
+# ---- escala (telas menores: tudo diminui junto — letras, botões, cards) --------
+ESC = 1.0
+
+
+_VIVOS = weakref.WeakSet()      # widgets que se redesenham quando a escala muda
+_AO_REESCALAR = []
+
+
+def calcular_escala(sw, sh, base_w=1340, base_h=1080):
+    """Tela pequena: diminui até caber; tela grande (2K/4K): cresce até ~80 % da altura (no máximo 1,6×)."""
+    return max(0.55, min((sh - 120) / base_h, (sw - 60) / base_w, max(1.0, min(1.6, sh * 0.8 / base_h))))
+
+
+def definir_escala(root, tela=None):
+    """Calcula a escala pelo tamanho da tela (chamar logo depois de criar a janela)."""
+    global ESC
+    try:
+        sw, sh = tela or (root.winfo_screenwidth(), root.winfo_screenheight())
+        import os
+        if os.environ.get("GFA_TELA"):   # só para testes: simula outra tela ("1920x1080")
+            sw, sh = (int(x) for x in os.environ["GFA_TELA"].split("x"))
+        ESC = calcular_escala(sw, sh)
+    except Exception:
+        ESC = 1.0
+    _F.clear()
+    return ESC
+
+
+def ao_reescalar(fn):
+    _AO_REESCALAR.append(fn)
+    return fn
+
+
+def aplicar_escala(novo):
+    """Muda a escala com o app aberto (ex.: a janela foi para outro monitor): letras e componentes juntos."""
+    global ESC
+    ESC = novo
+    for (size, _w, _m), f in _F.items():
+        f.configure(size=-max(9, round(size * ESC * 4 / 3)))
+    for w in list(_VIVOS):
+        try:
+            w._reescala()
+        except Exception:
+            pass
+    for fn in _AO_REESCALAR:
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def px(n):
+    return int(round(n * ESC))
+
+
 # ---- fontes ------------------------------------------------------------------
 _F = {}
 
@@ -41,7 +97,7 @@ def font(size=13, weight="normal", mono=False):
         base = tkfont.nametofont("TkFixedFont" if mono else "TkDefaultFont").actual()["family"]
         if not IS_MAC and not mono:
             base = "Segoe UI"
-        _F[key] = tkfont.Font(family=base, size=size, weight=weight)
+        _F[key] = tkfont.Font(family=base, size=-max(9, round(size * ESC * 4 / 3)), weight=weight)   # em pixels: igual no Mac e no Windows
     return _F[key]
 
 
@@ -64,12 +120,26 @@ class Card(tk.Canvas):
     """Card arredondado; coloque widgets em card.body."""
 
     def __init__(self, parent, pad=18, radius=18, fill=SURF, outline=LINE, bg=BG, stretch=False, **kw):
+        self._b = (pad, radius, {k: v for k, v in kw.items() if k in ("width", "height") and isinstance(v, (int, float))})
+        pad, radius = px(pad), px(radius)
+        kw = {k: (px(v) if k in ("width", "height") and isinstance(v, (int, float)) else v) for k, v in kw.items()}
         super().__init__(parent, bg=bg, highlightthickness=0, bd=0, **kw)
+        _VIVOS.add(self)
         self.pad, self.radius, self.fill, self.outline, self.stretch = pad, radius, fill, outline, stretch
         self.body = tk.Frame(self, bg=fill)
         self._win = self.create_window(pad, pad, window=self.body, anchor="nw")
         self.bind("<Configure>", self._draw)
         self.body.bind("<Configure>", self._fit)
+
+    def _reescala(self):
+        pad, radius, dims = self._b
+        self.pad, self.radius = px(pad), px(radius)
+        if dims:
+            self.configure(**{k: px(v) for k, v in dims.items()})
+        self.coords(self._win, self.pad, self.pad)
+        self._tam = None
+        self._draw()
+        self._fit()
 
     def _fit(self, _=None):
         if self.stretch:
@@ -96,8 +166,11 @@ class Button(tk.Canvas):
 
     def __init__(self, parent, text, command=None, kind="ghost", size=13, height=40, padx=18, bg=SURF, width=None):
         f = font(size, "bold" if kind == "primary" else "normal")
-        w = width or f.measure(text) + 2 * padx
+        self._b = (height, padx, width)
+        height, padx = px(height), px(padx)
+        w = max(px(width), f.measure(text) + px(16)) if width else f.measure(text) + 2 * padx
         super().__init__(parent, width=w, height=height, bg=bg, highlightthickness=0, bd=0)
+        _VIVOS.add(self)
         self.text, self.command, self.kind, self.f = text, command, kind, f
         self.hover = False
         self.pressed = False
@@ -112,6 +185,13 @@ class Button(tk.Canvas):
         if (e.width, e.height) != getattr(self, "_tam", None):
             self._tam = (e.width, e.height)
             self._draw()
+
+    def _reescala(self):
+        height, padx, width = self._b
+        w = max(px(width), self.f.measure(self.text) + px(16)) if width else self.f.measure(self.text) + 2 * px(padx)
+        self.configure(width=w, height=px(height))
+        self._tam = None
+        self._draw()
 
     def _set(self, **kw):
         for k, v in kw.items():
@@ -162,14 +242,22 @@ class Segmented(tk.Canvas):
     """Seletor tipo iOS: 30 | 60 | 80."""
 
     def __init__(self, parent, options, value, command=None, bg=SURF, seg_w=66, height=38, suffix="%"):
+        self._b = (seg_w, height)
+        seg_w, height = px(seg_w), px(height)
         super().__init__(parent, width=seg_w * len(options) + 8, height=height, bg=bg,
                          highlightthickness=0, bd=0)
         self.options, self.value, self.command = options, value, command
         self.seg_w, self.h, self.suffix = seg_w, height, suffix
         self.hover = None
+        _VIVOS.add(self)
         self.bind("<Button-1>", self._click)
         self.bind("<Motion>", self._move)
         self.bind("<Leave>", lambda e: self._hov(None))
+        self.draw()
+
+    def _reescala(self):
+        self.seg_w, self.h = px(self._b[0]), px(self._b[1])
+        self.configure(width=self.seg_w * len(self.options) + 8, height=self.h)
         self.draw()
 
     def _idx(self, x):
@@ -219,10 +307,19 @@ class Progress(tk.Canvas):
     """Barra de progresso com gradiente; pct=None → animação de 'trabalhando'."""
 
     def __init__(self, parent, bg=SURF, height=10):
+        self._b = height
+        height = px(height)
         super().__init__(parent, height=height, bg=bg, highlightthickness=0, bd=0)
         self.pct, self.h, self.phase = 0.0, height, 0.0
+        _VIVOS.add(self)
         self.bind("<Configure>", lambda e: (e.width, e.height) != getattr(self, "_tam", None)
                   and (setattr(self, "_tam", (e.width, e.height)) or self.draw()))
+
+    def _reescala(self):
+        self.h = px(self._b)
+        self.configure(height=self.h)
+        self._tam = None
+        self.draw()
 
     def set(self, pct):
         self.pct = pct
@@ -260,10 +357,16 @@ class Pill(tk.Canvas):
     """Selo de estado com bolinha pulsando (o pulso só troca a cor do halo — não refaz o layout)."""
 
     def __init__(self, parent, bg=BG):
-        super().__init__(parent, height=34, width=200, bg=bg, highlightthickness=0, bd=0)
+        super().__init__(parent, height=px(34), width=px(200), bg=bg, highlightthickness=0, bd=0)
         self.text, self.color, self.t, self.pulse = "", MUTED, 0.0, False
         self._largura = None
         self._halo = None
+        _VIVOS.add(self)
+
+    def _reescala(self):
+        self.configure(height=px(34))
+        self._largura = None
+        self.draw()
 
     def set(self, text, color, pulse=False):
         if (text, color, pulse) != (self.text, self.color, self.pulse):
@@ -278,19 +381,24 @@ class Pill(tk.Canvas):
 
     def draw(self):
         f = font(12, "bold")
-        w = f.measure(self.text) + 48
+        w = f.measure(self.text) + px(48)
         if w != self._largura:  # só mexe no tamanho quando o texto muda
             self._largura = w
             self.configure(width=w)
         self.delete("all")
-        rrect(self, 1, 1, w - 2, 32, 16, fill=mix(BG, self.color, 0.16), outline=mix(BG, self.color, 0.45))
-        self._halo = self.create_oval(10, 9, 26, 25, fill=mix(mix(BG, self.color, 0.16), self.color, 0.35), outline="")
-        self.create_oval(14, 13, 22, 21, fill=self.color, outline="")
-        self.create_text(34, 17, text=self.text, anchor="w", fill=self.color, font=f)
+        rrect(self, 1, 1, w - 2, px(32), px(16), fill=mix(BG, self.color, 0.16), outline=mix(BG, self.color, 0.45))
+        self._halo = self.create_oval(px(10), px(9), px(26), px(25), fill=mix(mix(BG, self.color, 0.16), self.color, 0.35),
+                                      outline="")
+        self.create_oval(px(14), px(13), px(22), px(21), fill=self.color, outline="")
+        self.create_text(px(34), px(17), text=self.text, anchor="w", fill=self.color, font=f)
 
 
 class Rotulo(tk.Label):
     """Label que ignora config(...) repetido com os mesmos valores (o painel atualiza tudo a cada 1 s)."""
+
+    def _reescala(self):
+        if getattr(self, "_wl", None):
+            super().configure(wraplength=px(self._wl))
 
     def configure(self, cnf=None, **kw):
         if kw and not cnf and all(str(self.cget(k)) == str(v) for k, v in kw.items()
@@ -302,7 +410,15 @@ class Rotulo(tk.Label):
 
 
 def label(parent, text="", size=13, color=TEXT, weight="normal", bg=SURF, mono=False, **kw):
-    return Rotulo(parent, text=text, fg=color, bg=bg, font=font(size, weight, mono), anchor="w", justify="left", **kw)
+    """wraplength em pixels do desenho original (acompanha a escala)."""
+    base = kw.pop("wraplength", None)
+    if base:
+        kw["wraplength"] = px(base)
+    lb = Rotulo(parent, text=text, fg=color, bg=bg, font=font(size, weight, mono), anchor="w", justify="left", **kw)
+    if base:
+        lb._wl = base
+        _VIVOS.add(lb)
+    return lb
 
 
 def caps(parent, text, bg=SURF, color=DIM):
@@ -400,8 +516,11 @@ class Slider(tk.Canvas):
     """Controle deslizante 0–100 com trilho em gradiente (estilo Quik)."""
 
     def __init__(self, parent, value=50, command=None, bg=SURF, width=300, height=28):
+        self._b = (width, height)
+        width, height = px(width), px(height)
         super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
         self.value, self.command, self.h, self.enabled = int(value), command, height, True
+        _VIVOS.add(self)
         self.bind("<Button-1>", self._drag)
         self.bind("<B1-Motion>", self._drag)
         self.bind("<Configure>", lambda e: (e.width, e.height) != getattr(self, "_tam", None)
@@ -411,7 +530,8 @@ class Slider(tk.Canvas):
         if not self.enabled:
             return
         w = self.winfo_width()
-        v = int(round(max(0, min(1, (e.x - 12) / max(1, w - 24))) * 100))
+        m = px(12)
+        v = int(round(max(0, min(1, (e.x - m) / max(1, w - 2 * m))) * 100))
         if v != self.value:
             self.value = v
             self.draw()
@@ -420,6 +540,12 @@ class Slider(tk.Canvas):
 
     def set(self, v):
         self.value = int(v)
+        self.draw()
+
+    def _reescala(self):
+        self.h = px(self._b[1])
+        self.configure(width=px(self._b[0]), height=self.h)
+        self._tam = None
         self.draw()
 
     def set_enabled(self, on):
@@ -432,15 +558,16 @@ class Slider(tk.Canvas):
         if w < 30:
             w = int(self.cget("width"))
         self.delete("all")
-        y1, y2 = h / 2 - 3, h / 2 + 3
-        rrect(self, 12, y1, w - 12, y2, 3, fill=SURF2, outline="")
-        x = 12 + (w - 24) * self.value / 100
+        m = px(12)
+        y1, y2 = h / 2 - px(3), h / 2 + px(3)
+        rrect(self, m, y1, w - m, y2, px(3), fill=SURF2, outline="")
+        x = m + (w - 2 * m) * self.value / 100
         c2 = mix(ACC1, ACC2, self.value / 100)
-        if self.enabled and x > 15:
-            hgrad(self, 12, y1, x, y2, ACC1, c2)
-        elif x > 15:
-            self.create_rectangle(12, y1, x, y2, fill=DIM, outline="")
-        r = 10
+        if self.enabled and x > m + 3:
+            hgrad(self, m, y1, x, y2, ACC1, c2)
+        elif x > m + 3:
+            self.create_rectangle(m, y1, x, y2, fill=DIM, outline="")
+        r = px(10)
         self.create_oval(x - r, h / 2 - r + 1, x + r, h / 2 + r + 1, fill=mix(BG, "#000000", 0.5), outline="")
         self.create_oval(x - r, h / 2 - r, x + r, h / 2 + r, fill="#ffffff" if self.enabled else MUTED, outline="")
 
@@ -449,9 +576,14 @@ class Toggle(tk.Canvas):
     """Chave liga/desliga (estilo iOS)."""
 
     def __init__(self, parent, value=False, command=None, bg=SURF):
-        super().__init__(parent, width=48, height=28, bg=bg, highlightthickness=0, bd=0)
+        super().__init__(parent, width=px(48), height=px(28), bg=bg, highlightthickness=0, bd=0)
         self.value, self.command = bool(value), command
+        _VIVOS.add(self)
         self.bind("<Button-1>", self._click)
+        self.draw()
+
+    def _reescala(self):
+        self.configure(width=px(48), height=px(28))
         self.draw()
 
     def _click(self, e):
@@ -466,11 +598,12 @@ class Toggle(tk.Canvas):
 
     def draw(self):
         self.delete("all")
+        k = ESC
         if self.value:
-            hgrad(self, 13, 2, 35, 26, ACC1, mix(ACC1, ACC2, 0.8))
-            self.create_oval(1, 2, 25, 26, fill=ACC1, outline=ACC1)
-            self.create_oval(23, 2, 47, 26, fill=mix(ACC1, ACC2, 0.8), outline=mix(ACC1, ACC2, 0.8))
-            self.create_oval(25, 4, 45, 24, fill="#ffffff", outline="")
+            hgrad(self, 13 * k, 2 * k, 35 * k, 26 * k, ACC1, mix(ACC1, ACC2, 0.8))
+            self.create_oval(1 * k, 2 * k, 25 * k, 26 * k, fill=ACC1, outline=ACC1)
+            self.create_oval(23 * k, 2 * k, 47 * k, 26 * k, fill=mix(ACC1, ACC2, 0.8), outline=mix(ACC1, ACC2, 0.8))
+            self.create_oval(25 * k, 4 * k, 45 * k, 24 * k, fill="#ffffff", outline="")
         else:
-            rrect(self, 1, 2, 47, 26, 12, fill=SURF2, outline=LINE)
-            self.create_oval(4, 5, 22, 23, fill=MUTED, outline="")
+            rrect(self, 1 * k, 2 * k, 47 * k, 26 * k, 12 * k, fill=SURF2, outline=LINE)
+            self.create_oval(4 * k, 5 * k, 22 * k, 23 * k, fill=MUTED, outline="")
