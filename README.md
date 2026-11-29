@@ -4,18 +4,23 @@ Pluga o cartão da **GoPro** ou da **DJI O4 Pro** → copia → junta os arquivo
 
 ## ⬇️ Baixar
 
-**[Clique aqui para baixar o GyroflowAuto_by_Paroneto.zip](https://github.com/yuriparonetto-cyber/gyroflow-auto/releases/latest/download/GyroflowAuto_by_Paroneto.zip)**
+**[Página de download → escolha Mac ou Windows](https://github.com/yuriparonetto-cyber/gyroflow-auto/releases/latest)**
 
-Funciona no **Mac** e no **Windows**. Precisa ter o [Gyroflow](https://gyroflow.xyz/download) instalado antes.
+| Seu computador | Arquivo |
+|---|---|
+| Mac com chip Apple (M1–M4) | `GyroflowAuto-…-Mac-AppleSilicon.dmg` |
+| Mac Intel | `GyroflowAuto-…-Mac-Intel.dmg` |
+| Windows 10 / 11 | `GyroflowAuto-…-Windows-Instalador.exe` |
+
+Precisa ter o [Gyroflow](https://gyroflow.xyz/download) instalado antes (qualquer versão).
 
 ## Como instalar
 
-- **Mac:** abra a pasta `Mac` e dê dois cliques em `Instalar Gyroflow Auto.command`.
-  Se o Mac bloquear: botão direito > Abrir > Abrir.
-- **Windows:** extraia o zip, abra a pasta `Windows` e dê dois cliques em `Instalar Gyroflow Auto.bat`.
-  Se aparecer "O Windows protegeu o computador": Mais informações > Executar assim mesmo.
-
-O instalador baixa sozinho o Python, o ffmpeg e o mp4_merge. O guia completo está no [LEIA-ME.txt](LEIA-ME.txt).
+- **Mac:** abra o `.dmg` e arraste o Gyroflow Auto para Aplicativos. Na primeira vez:
+  Ajustes do Sistema > Privacidade e Segurança > "Abrir Mesmo Assim".
+- **Windows:** abra o instalador. Se aparecer "O Windows protegeu o computador":
+  Mais informações > Executar assim mesmo.
+- Depois de instalado, as atualizações aparecem dentro do próprio app.
 
 ## Painel
 
