@@ -1271,6 +1271,25 @@ lbl_vnome = V.label(vcab, "Nenhum vídeo selecionado", 14, TEXT, "bold")
 lbl_vnome.pack(side="left")
 lbl_vtag = V.label(vcab, "", 11, ACC2)
 lbl_vtag.pack(side="left", padx=(10, 0))
+def estabilizar_do_visor():
+    ch = VIS.get("chave") or ""
+    arq = ch[5:] if ch.startswith("pend:") else (ch[6:] if ch.startswith("solto:") else None)
+    if not arq:
+        return
+    f = Path(arq)
+    pedido = {"pasta": str(f.parent), "so": [f.name]}
+    if corte_ligado() and VIS.get("dur_ok") and (VIS["in"] > 500 or VIS["out"] < VIS["dur"] - 500):
+        pedido["cortes"] = {f.name: [round(VIS["in"]), round(VIS["out"])]}   # estabiliza só o trecho marcado
+    if ch.startswith("pend:"):
+        gravar_pendentes([x for x in ler_pendentes() if x != arq])
+    ENTREGA["fila"].append(pedido)
+    entregar_proximo()
+    btn_vestab.pack_forget()
+    VL["sig"] = None
+    toast("Estabilizando " + f.name + (" (só o trecho marcado)" if pedido.get("cortes") else ""))
+
+
+btn_vestab = V.Button(vcab, "▶  Estabilizar este", estabilizar_do_visor, "primary", size=11, height=28, padx=12)
 seg_modo = V.Segmented(vcab, ["estabilizado", "original"], "estabilizado", lambda v: visor_modo(v),
                        seg_w=96, height=28, suffix="")
 VIS["vazio"] = tk.PhotoImage(width=VW, height=VH)
@@ -1596,6 +1615,10 @@ lin_v.bind("<ButtonRelease-1>", v_solta)
 def visor_carregar(fontes, nome, item=None, par=None, chave=None):
     """Mostra um vídeo no visor. item = vídeo da fila (permite marcar o corte). par = (estabilizado, original)."""
     v_para()
+    if (chave or "").startswith(("pend:", "solto:")):
+        btn_vestab.pack(side="right")
+    else:
+        btn_vestab.pack_forget()
     fontes = [str(f) for f in fontes if Path(f).exists()]
     VIS.update(fontes=fontes, item=item, nome=nome, par=par, chave=chave, pos=0.0,
                auto=(item or {}).get("corte_auto"), modo="estab")
@@ -1648,7 +1671,12 @@ def _visor_pronto(dur):
     cortavel = corte_ligado()
     lbl_vtag.config(text=("na fila" if item else ("estabilizado" if par else "")) +
                     ("  ·  marque início (I) e fim (O)" if cortavel else ""))
+    solto = (VIS.get("chave") or "").startswith(("pend:", "solto:"))
     btn_vsalvar.set_text("Salvar corte" if item else "Exportar trecho")
+    if solto:
+        btn_vsalvar.pack_forget()   # ainda não estabilizado: o trecho vai junto no "Estabilizar este"
+    elif not btn_vsalvar.winfo_ismapped():
+        btn_vsalvar.pack(side="right")
     if not VIS.get("proxy"):
         lbl_vtag.config(text=lbl_vtag.cget("text") + "  ·  preparando prévia…")
     if par and par[1]:
@@ -1789,7 +1817,12 @@ colC.bind("<Configure>", ajustar_visor)
 # lista de vídeos do projeto (fila + prontos), com status
 vids_card = V.Card(colE, pad=16, stretch=True, height=300)
 vids_card.pack(fill="both", expand=True, pady=(12, 0))
-V.caps(vids_card.body, "Vídeos do projeto").pack(anchor="w")
+_vcab = tk.Frame(vids_card.body, bg=SURF)
+_vcab.pack(fill="x")
+V.caps(_vcab, "Vídeos do projeto").pack(side="left")
+lnk_todos = V.label(_vcab, "", 11, OK)
+lnk_todos.pack(side="right")
+lnk_todos.bind("<Button-1>", lambda e: estabilizar_pendentes())
 vl_area = tk.Frame(vids_card.body, bg=SURF)
 vl_area.pack(fill="both", expand=True, pady=(8, 0))
 vl_cv = tk.Canvas(vl_area, bg=SURF, highlightthickness=0, bd=0, width=250)
@@ -1814,6 +1847,9 @@ VL = {"sig": None}
 def itens_do_projeto():
     """Fila (copiando/esperando/estabilizando) + vídeos prontos da pasta do projeto."""
     itens = []
+    for x in ler_pendentes():
+        itens.append({"chave": "pend:" + x, "nome": Path(x).stem, "estado": "não iniciado", "item": None,
+                      "fontes": [x], "pend": x})
     for it in ler_fila():
         itens.append({"chave": "fila:" + it["id"], "nome": it.get("nome", ""), "estado": it.get("estado", ""),
                       "item": it, "fontes": it.get("arquivos") or []})
@@ -1840,6 +1876,8 @@ def atualizar_lista():
     if sig == VL["sig"]:
         return
     VL["sig"] = sig
+    npend = sum(1 for i in itens if i.get("pend"))
+    lnk_todos.config(text=f"▶ Todos ({npend})" if npend > 1 else "")
     if False:  # (não abre vídeo sozinho: só quando a pessoa clica)
         VIS["auto_aberto"] = True
         i0 = itens[0]
@@ -1849,7 +1887,7 @@ def atualizar_lista():
         w.destroy()
     if not itens:
         V.label(vl_in, "Nada ainda. Plugue um cartão\nou escolha outro projeto.", 12, DIM).pack(anchor="w", pady=8)
-    cores = {"pronto": OK, "estabilizando": BLUE, "copiando": ACC2, "analisando": ACC1, "juntando": ACC2,
+    cores = {"não iniciado": WARN, "pronto": OK, "estabilizando": BLUE, "copiando": ACC2, "analisando": ACC1, "juntando": ACC2,
              "na fila": MUTED, "aguardando cópia": DIM, "removendo": ERR, "pausado": WARN, "aplicando cor": ACC1}
     for it in itens:
         sel = it["chave"] == VIS.get("chave")
@@ -1862,6 +1900,14 @@ def atualizar_lista():
                      cores.get(it["estado"], MUTED), bg=bgc)
         l2.pack(anchor="w", padx=10, pady=(0, 6))
 
+        if it.get("pend"):
+            bx = tk.Frame(row, bg=bgc)
+            bx.place(relx=1.0, x=-8, rely=0.5, anchor="e")
+            V.label(bx, "✕", 12, DIM, bg=bgc).pack(side="right", padx=(8, 0))
+            bx.winfo_children()[-1].bind("<Button-1>", lambda e, x=it["pend"]: tirar_pendente(x))
+            ini = V.label(bx, "▶ Estabilizar", 11, OK, bg=bgc)
+            ini.pack(side="right")
+            ini.bind("<Button-1>", lambda e, x=it["pend"]: estabilizar_pendentes([x]))
         if it["item"] and it["estado"] not in ("removendo",):
             def tirar(_e=None, it=it):
                 fi = it["item"]
@@ -1892,6 +1938,8 @@ def atualizar_lista():
             atualizar_lista()
         for w in (row, l1, l2):
             w.bind("<Button-1>", abrir)
+            if DND.get("registrar"):
+                DND["registrar"](w, "lista")
 
 
 # ---------- arrastar vídeos/pastas para o app (ícone do Dock no Mac, atalho no Windows) ----------
@@ -1905,8 +1953,9 @@ def _e_bruto(f):
         x in n for x in ("_stabilized", "_cor.", "_cor_", "_junto"))
 
 
-def receber_arquivos(caminhos):
-    """Entende o que chegou: vídeo solto, pasta de evento (usa a BRUTOS), pasta qualquer ou cartão (DCIM)."""
+def classificar(caminhos):
+    """Entende o que chegou: vídeo solto, pasta de evento (usa a BRUTOS), pasta qualquer ou cartão (DCIM).
+    Devolve {pasta: {nomes dos vídeos brutos}}."""
     grupos = {}
     for c in caminhos:
         p = Path(str(c))
@@ -1925,6 +1974,12 @@ def receber_arquivos(caminhos):
                     grupos.setdefault(d, set()).update(f.name for f in vids)
         elif _e_bruto(p):
             grupos.setdefault(p.parent, set()).add(p.name)
+    return grupos
+
+
+def receber_arquivos(caminhos):
+    """Soltou no resto da janela (ou no ícone): confirma e já começa a estabilizar."""
+    grupos = classificar(caminhos)
     if not grupos:
         toast("Nada para estabilizar aí (só vídeos brutos da GoPro/DJI)")
         return
@@ -1932,12 +1987,78 @@ def receber_arquivos(caminhos):
     nomes = ", ".join(d.name for d in list(grupos)[:3]) + ("…" if len(grupos) > 3 else "")
     trazer_pra_frente()
     if not confirmar("Estabilizar estes vídeos?",
-                     f"{total} vídeo(s) de {nomes}\n\nSaem na mesma pasta (ou no evento, se vierem da BRUTOS), "
+                     f"{total} vídeo(s) de {nomes}\n\nSaem na mesma pasta (ou no evento, se vierem da BRUTOS; do cartão vão para o projeto), "
                      "com os ajustes atuais.", "Estabilizar"):
         return
     for d, so in grupos.items():
         ENTREGA["fila"].append({"pasta": str(d), "so": sorted(so)})
     entregar_proximo()
+
+
+PEND_FILE = P.APP_DIR / "pendentes.json"
+
+
+def ler_pendentes():
+    try:
+        return [x for x in json.loads(PEND_FILE.read_text(encoding="utf-8")) if Path(x).exists()]
+    except Exception:
+        return []
+
+
+def gravar_pendentes(lst):
+    tmp = P.APP_DIR / "pendentes.tmp"
+    tmp.write_text(json.dumps(lst, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, PEND_FILE)
+
+
+def adicionar_lista(caminhos):
+    """Soltou em "Vídeos do projeto": só entra na lista (não começa). ▶ Estabilizar inicia."""
+    grupos = classificar(caminhos)
+    novos = [str(d / n) for d, nomes in grupos.items() for n in sorted(nomes)]
+    if not novos:
+        toast("Nada para adicionar (só vídeos brutos da GoPro/DJI)")
+        return
+    atual = ler_pendentes()
+    atual += [x for x in novos if x not in atual]
+    gravar_pendentes(atual)
+    VL["sig"] = None
+    atualizar_lista()
+    toast(f"{len(novos)} vídeo(s) na lista — clique em ▶ Estabilizar quando quiser")
+
+
+def estabilizar_pendentes(quais=None):
+    lst = ler_pendentes()
+    alvo = [x for x in lst if quais is None or x in quais]
+    if not alvo:
+        return
+    grupos = {}
+    for x in alvo:
+        grupos.setdefault(str(Path(x).parent), []).append(Path(x).name)
+    for d, nomes in grupos.items():
+        ENTREGA["fila"].append({"pasta": d, "so": sorted(nomes)})
+    gravar_pendentes([x for x in lst if x not in alvo])
+    VL["sig"] = None
+    entregar_proximo()
+    atualizar_lista()
+
+
+def tirar_pendente(x):
+    gravar_pendentes([y for y in ler_pendentes() if y != x])
+    VL["sig"] = None
+    atualizar_lista()
+
+
+def ver_no_visor(caminhos):
+    """Soltou no visor: só mostra o vídeo (não começa). "Estabilizar este" inicia."""
+    grupos = classificar(caminhos)
+    arqs = [str(d / n) for d, nomes in grupos.items() for n in sorted(nomes)]
+    if not arqs:
+        toast("Solte um vídeo bruto da GoPro/DJI no visor")
+        return
+    f = arqs[0]
+    visor_carregar([f], Path(f).stem, None, None, "solto:" + f)
+    if len(arqs) > 1:
+        toast(f"Mostrando o primeiro de {len(arqs)} vídeos")
 
 
 def entregar_proximo():
@@ -1995,13 +2116,21 @@ def ligar_arrastar():
         print("tkdnd indisponível:", e, file=sys.stderr)
         return False
     aviso = tk.Frame(root, bg=SURF2, highlightthickness=2, highlightbackground=ACC1)
-    tk.Label(aviso, text="Solte para estabilizar", bg=SURF2, fg=TEXT, font=V.font(22, "bold")).pack(expand=True, pady=(28, 4))
-    tk.Label(aviso, text="vídeos, pasta do evento ou o cartão", bg=SURF2, fg=MUTED, font=V.font(13)).pack(expand=True, pady=(0, 28))
-    est = {"ultimo": 0.0, "vigia": False}
+    t1 = tk.Label(aviso, text="", bg=SURF2, fg=TEXT, font=V.font(20, "bold"))
+    t1.pack(expand=True, pady=(18, 2))
+    t2 = tk.Label(aviso, text="", bg=SURF2, fg=MUTED, font=V.font(12))
+    t2.pack(expand=True, pady=(0, 18))
+    est = {"ultimo": 0.0, "vigia": False, "zona": None}
+    ZONAS = {
+        "lista": ("Solte para adicionar à lista", "não começa — use ▶ Estabilizar", adicionar_lista, vids_card),
+        "visor": ("Solte para ver no visor", "não começa — use Estabilizar este", ver_no_visor, visor),
+        "geral": ("Solte para estabilizar", "vídeos, pasta do evento ou o cartão", receber_arquivos, root),
+    }
 
     def esconde():
         aviso.place_forget()
         est["vigia"] = False
+        est["zona"] = None
 
     def vigia():  # o Mac nem sempre avisa quando o arrastar sai da janela: some sozinho sem sinal
         if not est["vigia"]:
@@ -2011,37 +2140,54 @@ def ligar_arrastar():
         else:
             root.after(200, vigia)
 
-    def mostra(*_):
+    def mostra(zona):
         est["ultimo"] = time.time()
-        if not aviso.winfo_ismapped():
-            aviso.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.5, relheight=0.26)
+        if est["zona"] != zona:
+            est["zona"] = zona
+            a, b, _f, area = ZONAS[zona]
+            t1.config(text=a)
+            t2.config(text=b)
+            if zona == "geral":
+                aviso.place(in_=root, relx=0.5, rely=0.5, anchor="center", relwidth=0.5, relheight=0.26)
+            else:   # destaca a própria caixa onde vai cair
+                aviso.place(in_=area, relx=0.5, rely=0.5, anchor="center", relwidth=0.92, relheight=0.8)
             aviso.lift()
         if not est["vigia"]:
             est["vigia"] = True
             root.after(200, vigia)
         return "copy"
 
-    def solta(dados):
+    def solta(zona, dados):
         esconde()
         try:
             arquivos = list(root.tk.splitlist(dados))
         except Exception:
             arquivos = [dados]
-        root.after(10, lambda: receber_arquivos(arquivos))
+        root.after(10, lambda: ZONAS[zona][2](arquivos))
         return "copy"
-    c_mostra, c_sai, c_solta = root.register(mostra), root.register(lambda *a: (esconde(), "copy")[1]), root.register(solta)
-    for w in (root, wrap, body):
+
+    def registrar(w, zona):
         try:
             root.tk.call("tkdnd::drop_target", "register", w._w, ("DND_Files",))
-            root.tk.call("bind", w._w, "<<DropEnter>>", c_mostra)
-            root.tk.call("bind", w._w, "<<DropPosition>>", c_mostra)
-            root.tk.call("bind", w._w, "<<DropLeave>>", c_sai)
-            root.tk.call("bind", w._w, "<<Drop>>", c_solta + " %D")
+            cm = root.register(lambda *a, z=zona: mostra(z))
+            cs = root.register(lambda d, z=zona: solta(z, d))
+            root.tk.call("bind", w._w, "<<DropEnter>>", cm)
+            root.tk.call("bind", w._w, "<<DropPosition>>", cm)
+            root.tk.call("bind", w._w, "<<DropLeave>>", root.register(lambda *a: "copy"))
+            root.tk.call("bind", w._w, "<<Drop>>", cs + " %D")
         except Exception as e:
             print("tkdnd registro:", e, file=sys.stderr)
+    DND["registrar"] = registrar
+    for w in (root, wrap, body, colE, colC, colD):
+        registrar(w, "geral")
+    for w in (vids_card, vids_card.body, vl_area, vl_cv, vl_in):
+        registrar(w, "lista")
+    for w in (visor, vb, tela_v, lin_v, vcab):
+        registrar(w, "visor")
     return True
 
 
+DND = {}
 ARRASTAR_OK = ligar_arrastar()
 
 

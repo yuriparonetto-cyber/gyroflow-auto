@@ -846,6 +846,9 @@ def process_cached_job(job, cfg, event_dir: Path, reg):
     # corte: o que a pessoa marcou no painel manda; senão, o automático (decolagem / pouso)
     trim = None
     manual = ler_corte_manual(jid) if jid else None
+    if not manual and job["parts"][0].name in CORTES_NOME:
+        a_, b_ = CORTES_NOME.pop(job["parts"][0].name)
+        manual = {"in_ms": a_, "out_ms": b_}
     if manual and not manual.get("sem_corte"):
         trim = (manual["in_ms"], manual["out_ms"])
         log(f"  corte marcado no painel: {tempo_txt(trim[0])} → {tempo_txt(trim[1])}")
@@ -954,6 +957,7 @@ def save_events(cfg):
 
 
 SO_ARQUIVOS = {}  # pasta -> nomes: arquivos soltos no app (só esses, não a pasta toda)
+CORTES_NOME = {}  # nome do bruto -> [in_ms, out_ms] marcado no visor antes de estabilizar
 
 
 def handle_card(vol: Path, worker: Worker, refazer=False):
@@ -1033,9 +1037,11 @@ def handle_card(vol: Path, worker: Worker, refazer=False):
 
     plan = []
     fixo = cfg.get("evento_fixo") if isinstance(cfg.get("evento_fixo"), dict) else None
-    if refazer == "pasta":  # saída na própria pasta escolhida (ou no evento, se for a pasta BRUTOS)
+    no_cartao = "DCIM" in [x.upper() for x in vol.parts]
+    if refazer == "pasta" and not no_cartao:  # saída na própria pasta (ou no evento, se for a pasta BRUTOS)
         dest = vol.parent if vol.name.upper() == str(cfg.get("pasta_brutos", "BRUTOS")).upper() else vol
         fixo = {"nome": dest.name, "pasta": str(dest)}
+    # vídeos soltos que estão num cartão (DCIM): nunca grava no cartão — vai para o projeto, como cartão plugado
     for sess in sessions:
         t_ini, t_fim = sess[0]["t"], sess[-1]["t"]
         dia = datetime.fromtimestamp(t_ini).strftime("%d/%m/%Y %H:%M")
@@ -1317,6 +1323,8 @@ def main():
             pasta = Path(pedido["pasta"]) if isinstance(pedido, dict) and pedido.get("pasta") else None
             if pasta and pedido.get("so"):
                 SO_ARQUIVOS[str(pasta)] = set(pedido["so"])
+            if pasta and isinstance(pedido.get("cortes"), dict):
+                CORTES_NOME.update(pedido["cortes"])
             if pasta:
                 if not pasta.is_dir():
                     notify("Refazer", f"Pasta não encontrada: {pasta.name}", sound="Basso")
