@@ -288,6 +288,28 @@ btn_off.pack(side="right")
 pill = V.Pill(top, bg=BG)
 pill.pack(side="right", padx=12)
 
+
+MODO = {"m": "com prévia" if (os.environ.get("GFA_MODO") or cfg_get("modo_layout")) == "com prévia" else "automático"}
+
+
+def trocar_modo(m):
+    """Automático = jeito simples (sem visor). Com prévia = visor com play, in/out e prévia estabilizada."""
+    MODO["m"] = m
+    cfg_set("modo_layout", m)
+    if m == "com prévia":
+        visor.pack(fill="x", before=hero)
+        ped = VIS.get("pedido")
+        if ped:
+            visor_carregar(*ped)
+        root.after(60, ajustar_visor)
+    else:
+        v_para()
+        visor.pack_forget()
+
+
+seg_layout = V.Segmented(top, ["automático", "com prévia"], MODO["m"], trocar_modo, bg=BG, seg_w=112, height=34)
+seg_layout.pack(side="right", padx=(0, 4))
+
 linha = tk.Canvas(wrap, height=2, bg=BG, highlightthickness=0)
 linha.pack(fill="x", pady=(16, 16))
 _LARG_LINHA = {"w": 0}
@@ -491,6 +513,7 @@ def montar_ajustes_inline():
     def marca(*_):
         est["mudou"] = True
         btn_apl.set_text("Aplicar  •")
+        agendar_previa()
 
     def toggle(txt, val):
         r = tk.Frame(corpo, bg=SURF)
@@ -537,6 +560,9 @@ def montar_ajustes_inline():
     bot = tk.Frame(corpo, bg=SURF)
     bot.pack(fill="x", pady=(14, 0))
 
+    AJ_ATUAL["f"] = lambda: {"horizonte": t_hor.value, "suavidade_pct": s_uni.value, "corte_vel": s_cor.value,
+                             "corte_estatico": t_est.value, "correcao_lente": s_len.value, "proporcao": seg_p.value}
+
     def redefinir():
         p = AJ_PADRAO
         s_uni.set(p["suavidade_pct"]); b_uni.config(text=str(p["suavidade_pct"]))
@@ -563,6 +589,45 @@ def montar_ajustes_inline():
 
 
 SECOES = {}
+AJ_ATUAL = {"f": None}
+
+
+def ajustes_atuais():
+    """Ajustes de estabilização como estão na tela agora (mesmo sem clicar em Aplicar)."""
+    f = AJ_ATUAL.get("f")
+    try:
+        return f() if f else aj_get()
+    except Exception:
+        return aj_get()
+
+
+PREVIA_AG = {"id": None}
+
+
+def agendar_previa():
+    """Mexeu num ajuste: refaz a prévia estabilizada com os valores novos (espera 0,7 s parar de mexer)."""
+    if PREVIA_AG["id"]:
+        root.after_cancel(PREVIA_AG["id"])
+
+    def faz():
+        PREVIA_AG["id"] = None
+        if not VIS["fontes"] or len(VIS["fontes"]) != 1 or not ESTAB["ligada"]:
+            return
+        f0, ch0 = VIS["fontes"][0], VIS.get("chave")
+        if VIS.get("par") and VIS["par"][0] and str(VIS["par"][0]) == f0:
+            return
+        lbl_estab.config(text="atualizando prévia…", fg=MUTED)
+
+        def pronto():
+            if VIS.get("chave") == ch0:
+                lbl_estab.config(text="Prévia estabilizada", fg=TEXT)
+                v_ir(VIS["pos"])
+        calcular_estab(f0, pronto, ajustes_atuais(), forcar=True)
+        if not VIS["tocando"]:
+            v_quadro()   # a proporção muda na hora
+    PREVIA_AG["id"] = root.after(700, faz)
+
+
 montar_ajustes_inline()
 
 # ---- COR (seção simples: converte os clipes do projeto) ----
@@ -1263,7 +1328,8 @@ VW, VH = 608, 342
 VIS = {"fontes": [], "item": None, "nome": "", "dur": 1.0, "pos": 0.0, "in": 0.0, "out": 1.0, "proc": None,
        "tocando": False, "gen": 0, "img": None, "modo": "estab", "par": None, "auto": None, "chave": None}
 visor = V.Card(colC, pad=16, radius=18)
-visor.pack(fill="x", before=hero)
+if MODO["m"] == "com prévia":
+    visor.pack(fill="x", before=hero)
 vb = visor.body
 vcab = tk.Frame(vb, bg=SURF)
 vcab.pack(fill="x")
@@ -1452,7 +1518,7 @@ def limpar_proxies(manter=60):
 # essa rotação quadro a quadro (lente olho de peixe -> plana) com o filtro v360 do ffmpeg.
 # Eixos e lente medidos com fluxo óptico contra o export do Gyroflow (tira ~3/4 do tremido na prévia).
 ESTAB = {"ligada": True, "dados": {}, "calc": set()}
-LENTE_FOV, SAIDA_FOV = 178, 100
+LENTE_FOV, HFOV_SAIDA = 178, 108   # lente olho de peixe; largura vista na saída (como o export, sem cortar)
 
 
 def _q_mul(a, b):
@@ -1474,13 +1540,15 @@ def _rotvec(q):
     return (x * k, y * k, z * k)
 
 
-def calcular_estab(fonte, ao_terminar):
+def calcular_estab(fonte, ao_terminar, ajustes=None, forcar=False):
     """Pede ao Gyroflow a correção de giro de cada quadro (≈ 1–4 s) e guarda [(t, yaw, pitch, roll)]."""
     import hashlib
     f = Path(fonte)
     try:
-        chave = hashlib.md5(f"{f}:{f.stat().st_size}:{f.stat().st_mtime}:{cfg_get('suavidade_pct')}:"
-                            f"{cfg_get('corte_vel')}:{cfg_get('horizonte')}".encode()).hexdigest()[:16]
+        aj = ajustes or ajustes_atuais()
+        sig = {k: aj.get(k) for k in ("suavidade_pct", "corte_vel", "corte_estatico", "correcao_lente", "horizonte")}
+        chave = hashlib.md5(f"{f}:{f.stat().st_size}:{f.stat().st_mtime}:{json.dumps(sig, sort_keys=True)}"
+                            .encode()).hexdigest()[:16]
     except OSError:
         return
     cache = PROXY_DIR / f"giro_{chave}.json"
@@ -1491,15 +1559,17 @@ def calcular_estab(fonte, ao_terminar):
             return
         except Exception:
             pass
-    if str(f) in ESTAB["calc"]:
+    if str(f) in ESTAB["calc"] and not forcar:
         return
     ESTAB["calc"].add(str(f))
+    ESTAB["ultimo"] = chave
 
     def tarefa():
         import gyroflow_auto as GA
         temp = None
         try:
             cfg = GA.load_json(GA.CONFIG_FILE, GA.DEFAULT_CONFIG)
+            cfg.update(sig)   # os ajustes que estão na tela agora
             gy = P.find_gyroflow(cfg)
             area = P.GYRO_DATA / "GyroflowAuto_previa"
             area.mkdir(parents=True, exist_ok=True)
@@ -1533,7 +1603,8 @@ def calcular_estab(fonte, ao_terminar):
             if pts:
                 PROXY_DIR.mkdir(parents=True, exist_ok=True)
                 cache.write_text(json.dumps(pts))
-                ESTAB["dados"][str(f)] = pts
+                if ESTAB.get("ultimo") == chave:   # só vale o pedido mais recente
+                    ESTAB["dados"][str(f)] = pts
         except Exception as e:
             print("prévia estabilizada:", e, file=sys.stderr)
         finally:
@@ -1567,9 +1638,27 @@ def filtro_estab(inicio_ms, tocar):
     pts = _estab_ativa()
     if not pts:
         return ""
+    import math
     y, p_, r = _angulo_em(pts, inicio_ms)
-    base = (f"v360@g=input=fisheye:output=flat:id_fov={LENTE_FOV}:d_fov={SAIDA_FOV}:w={VW}:h={VH}"
-            f":interp=line:yaw={y}:pitch={p_}:roll={r}")
+    sw, sh = VIS.get("tam") or (4, 3)
+    prop = ajustes_atuais().get("proporcao") or "original"
+    ow, oh = sw, sh
+    if prop != "original":
+        a_, b_ = (float(x) for x in prop.split(":"))
+        if sw / sh > a_ / b_:
+            ow = sh * a_ / b_
+        else:
+            oh = sw * b_ / a_
+    asp = ow / oh
+    if asp >= VW / VH:
+        w, h = VW, int(VW / asp)
+    else:
+        w, h = int(VH * asp), VH
+    w, h = w // 2 * 2, h // 2 * 2
+    hf = 2 * math.degrees(math.atan(math.tan(math.radians(HFOV_SAIDA / 2)) * (ow / sw)))
+    vf_ = 2 * math.degrees(math.atan(math.tan(math.radians(hf / 2)) * h / w))
+    base = (f"v360@g=input=fisheye:output=flat:id_fov={LENTE_FOV}:h_fov={hf:.2f}:v_fov={vf_:.2f}:w={w}:h={h}"
+            f":interp=line:yaw={y}:pitch={p_}:roll={r},pad={VW}:{VH}:(ow-iw)/2:(oh-ih)/2")
     if not tocar:
         return base
     import bisect
@@ -1772,7 +1861,11 @@ lin_v.bind("<ButtonRelease-1>", v_solta)
 
 def visor_carregar(fontes, nome, item=None, par=None, chave=None):
     """Mostra um vídeo no visor. item = vídeo da fila (permite marcar o corte). par = (estabilizado, original)."""
+    VIS["pedido"] = (fontes, nome, item, par, chave)
+    if MODO["m"] != "com prévia":
+        return   # modo Automático: sem visor, não gasta nada
     v_para()
+    VIS["tam"] = None
     if (chave or "").startswith(("pend:", "solto:")):
         btn_vestab.pack(side="right")
     else:
@@ -1792,6 +1885,14 @@ def visor_carregar(fontes, nome, item=None, par=None, chave=None):
     tela_v.config(image=VIS["vazio"], text="carregando…")
 
     def mede():
+        try:
+            r = subprocess.run([P.tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=width,height", "-of", "csv=p=0", fontes[0]], capture_output=True, text=True, timeout=30)
+            w_, h_ = (int(x) for x in r.stdout.strip().split(",")[:2])
+            if VIS.get("chave") == chave_ini:
+                VIS["tam"] = (w_, h_)
+        except Exception:
+            pass
         d = sum(_duracao(f) for f in fontes) or 1000.0
         root.after(0, lambda: VIS.get("chave") == chave_ini and _visor_pronto(d))
     threading.Thread(target=mede, daemon=True).start()
@@ -2279,6 +2380,8 @@ def tirar_pendente(x):
 
 def ver_no_visor(caminhos):
     """Soltou no visor: só mostra o vídeo (não começa). "Estabilizar este" inicia."""
+    if MODO["m"] != "com prévia":
+        return adicionar_lista(caminhos)
     grupos = classificar(caminhos)
     arqs = [str(d / n) for d, nomes in grupos.items() for n in sorted(nomes)]
     if not arqs:
