@@ -105,7 +105,9 @@ def contar_estabilizados():
         if not isinstance(v, dict) or not v.get("saida"):
             continue
         total.add(v["saida"])
-        if pasta and Path(v["saida"]).parent == pasta and str(v.get("data", "")) >= desde:
+        saida = Path(v["saida"])
+        # do projeto: salvo na pasta dele (mesmo que a pasta tenha mudado de lugar, ex.: Mesa -> Filmes)
+        if nome and (saida.parent == pasta or saida.parent.name == nome) and str(v.get("data", "")) >= desde:
             proj.add(v["saida"])
     return len(proj), len(total), nome
 
@@ -332,13 +334,8 @@ cor_visivel = {"v": False}
 
 
 def crescer(dh):
-    """Aumenta/diminui a janela para o card da cor não espremer a atividade."""
-    if root.state() != "normal" or not dh:
-        return 0
-    w, h, y = root.winfo_width(), root.winfo_height(), root.winfo_y()
-    novo = max(700, min(h + dh, root.winfo_screenheight() - y - 40))
-    root.geometry(f"{w}x{novo}")
-    return novo - h
+    """(antigo) o tamanho da janela agora é ajustado por ajustar_altura()."""
+    return 0
 
 
 def cor_info():
@@ -1195,6 +1192,29 @@ def atualizar_log():
     txt.config(state="disabled")
 
 
+ALTURA = {"req": 0}
+
+
+def ajustar_altura():
+    """Quando aparece algo novo (aviso de versão, botões de pausa, cor…), a janela cresce para a
+    atividade não sumir; quando some, volta ao tamanho de antes. Não briga com quem redimensionou."""
+    try:
+        if root.state() != "normal":
+            return
+        root.update_idletasks()
+        req = root.winfo_reqheight()
+        if abs(req - ALTURA["req"]) < 6:
+            return
+        dif = req - ALTURA["req"] if ALTURA["req"] else 0
+        ALTURA["req"] = req
+        if dif:
+            h, y = root.winfo_height(), root.winfo_y()
+            novo = max(700, min(h + dif, root.winfo_screenheight() - y - 40))
+            root.geometry(f"{root.winfo_width()}x{novo}")
+    except Exception:
+        pass
+
+
 def atualizar():
     atualizar_destino()
     if NOVA.get("pendente") and not NOVA["baixando"] and not ocupado():
@@ -1297,6 +1317,7 @@ def atualizar():
     lbl_aj2.config(text=l2)
     atualizar_cor()
     atualizar_log()
+    ajustar_altura()
 
 
 def ver_pergunta():
@@ -1347,7 +1368,7 @@ except Exception:
     pass
 ligar_motor()
 root.update_idletasks()
-W, H = 940, min(860, root.winfo_screenheight() - 80)
+W, H = 940, max(700, min(max(860, root.winfo_reqheight()), root.winfo_screenheight() - 80))
 root.geometry(f"{W}x{H}+{(root.winfo_screenwidth() - W) // 2}+{max(30, (root.winfo_screenheight() - H) // 3)}")
 root.deiconify()
 atualizar()
