@@ -1,0 +1,2 @@
+tkdnd 2.9.5 (https://github.com/petasis/tkdnd) — arrastar e soltar arquivos na janela (Tk).
+Licença BSD-style do projeto tkdnd. Builds oficiais da release tkdnd-release-test-v2.9.5.

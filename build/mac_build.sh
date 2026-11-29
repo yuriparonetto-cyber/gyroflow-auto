@@ -41,6 +41,7 @@ chmod +x "$C/Resources/bin/"*
 echo "• código do app ($VER)"
 cp "$SRC"/*.py "$SRC"/painel.pyw "$SRC"/versao.txt "$SRC"/icone.png "$SRC"/icone.icns "$C/Resources/app/"
 cp "$SRC"/luts/*.cube "$C/Resources/app/luts/"
+mkdir -p "$C/Resources/app/tkdnd" && cp -R "$SRC/tkdnd/mac-$ARCH" "$C/Resources/app/tkdnd/"   # arrastar e soltar
 cp "$SRC/icone.icns" "$C/Resources/AppIcon.icns"
 # o Dock mostra "Gyroflow Auto" porque o Python roda de dentro de Contents/MacOS
 ln -s ../Resources/python/bin/python3.12 "$C/MacOS/python3"
@@ -63,6 +64,7 @@ PYV
 then
   cp -f "$R/app/"*.py "$R/app/painel.pyw" "$R/app/versao.txt" "$R/app/icone.png" "$R/app/icone.icns" "$APP/"
   cp -f "$R/app/luts/"*.cube "$APP/luts/"
+  mkdir -p "$APP/tkdnd" && cp -R "$R/app/tkdnd/"* "$APP/tkdnd/" 2>/dev/null
 fi
 for t in ffmpeg ffprobe mp4_merge; do ln -sfn "$R/bin/$t" "$APP/bin/$t"; done
 export GFA_BUNDLE="$B"
@@ -85,6 +87,12 @@ cat > "$C/Info.plist" <<PL
   <key>CFBundleVersion</key><string>$VER</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Vídeo ou pasta</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.movie</string><string>public.mpeg-4</string><string>public.folder</string></array>
+  </dict></array>
   <key>NSRemovableVolumesUsageDescription</key><string>Para ler os vídeos do cartão de memória.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Para salvar os vídeos estabilizados, se você escolher a Mesa.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Para salvar os vídeos estabilizados, se você escolher Documentos.</string>

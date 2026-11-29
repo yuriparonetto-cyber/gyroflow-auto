@@ -80,6 +80,9 @@ class Card(tk.Canvas):
 
     def _draw(self, e=None):
         w, h = self.winfo_width(), self.winfo_height()
+        if (w, h) == getattr(self, "_tam", None):   # tamanho igual: não redesenha (evita lag ao mover)
+            return
+        self._tam = (w, h)
         self.delete("bg")
         rrect(self, 1, 1, w - 2, h - 2, self.radius, fill=self.fill, outline=self.outline, width=1, tags="bg")
         self.tag_lower("bg")
@@ -94,7 +97,7 @@ class Button(tk.Canvas):
     def __init__(self, parent, text, command=None, kind="ghost", size=13, height=40, padx=18, bg=SURF, width=None):
         f = font(size, "bold" if kind == "primary" else "normal")
         w = width or f.measure(text) + 2 * padx
-        super().__init__(parent, width=w, height=height, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        super().__init__(parent, width=w, height=height, bg=bg, highlightthickness=0, bd=0)
         self.text, self.command, self.kind, self.f = text, command, kind, f
         self.hover = False
         self.pressed = False
@@ -103,7 +106,12 @@ class Button(tk.Canvas):
         self.bind("<Leave>", lambda e: self._set(hover=False, pressed=False))
         self.bind("<ButtonPress-1>", lambda e: self._set(pressed=True))
         self.bind("<ButtonRelease-1>", self._click)
-        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<Configure>", self._cfg)
+
+    def _cfg(self, e):
+        if (e.width, e.height) != getattr(self, "_tam", None):
+            self._tam = (e.width, e.height)
+            self._draw()
 
     def _set(self, **kw):
         for k, v in kw.items():
@@ -155,7 +163,7 @@ class Segmented(tk.Canvas):
 
     def __init__(self, parent, options, value, command=None, bg=SURF, seg_w=66, height=38, suffix="%"):
         super().__init__(parent, width=seg_w * len(options) + 8, height=height, bg=bg,
-                         highlightthickness=0, bd=0, cursor="hand2")
+                         highlightthickness=0, bd=0)
         self.options, self.value, self.command = options, value, command
         self.seg_w, self.h, self.suffix = seg_w, height, suffix
         self.hover = None
@@ -213,7 +221,8 @@ class Progress(tk.Canvas):
     def __init__(self, parent, bg=SURF, height=10):
         super().__init__(parent, height=height, bg=bg, highlightthickness=0, bd=0)
         self.pct, self.h, self.phase = 0.0, height, 0.0
-        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Configure>", lambda e: (e.width, e.height) != getattr(self, "_tam", None)
+                  and (setattr(self, "_tam", (e.width, e.height)) or self.draw()))
 
     def set(self, pct):
         self.pct = pct
@@ -280,8 +289,20 @@ class Pill(tk.Canvas):
         self.create_text(34, 17, text=self.text, anchor="w", fill=self.color, font=f)
 
 
+class Rotulo(tk.Label):
+    """Label que ignora config(...) repetido com os mesmos valores (o painel atualiza tudo a cada 1 s)."""
+
+    def configure(self, cnf=None, **kw):
+        if kw and not cnf and all(str(self.cget(k)) == str(v) for k, v in kw.items()
+                                   if k in ("text", "fg", "bg", "foreground", "background")) \
+                and set(kw) <= {"text", "fg", "bg", "foreground", "background"}:
+            return None
+        return super().configure(cnf, **kw)
+    config = configure
+
+
 def label(parent, text="", size=13, color=TEXT, weight="normal", bg=SURF, mono=False, **kw):
-    return tk.Label(parent, text=text, fg=color, bg=bg, font=font(size, weight, mono), anchor="w", justify="left", **kw)
+    return Rotulo(parent, text=text, fg=color, bg=bg, font=font(size, weight, mono), anchor="w", justify="left", **kw)
 
 
 def caps(parent, text, bg=SURF, color=DIM):
@@ -379,11 +400,12 @@ class Slider(tk.Canvas):
     """Controle deslizante 0–100 com trilho em gradiente (estilo Quik)."""
 
     def __init__(self, parent, value=50, command=None, bg=SURF, width=300, height=28):
-        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
         self.value, self.command, self.h, self.enabled = int(value), command, height, True
         self.bind("<Button-1>", self._drag)
         self.bind("<B1-Motion>", self._drag)
-        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Configure>", lambda e: (e.width, e.height) != getattr(self, "_tam", None)
+                  and (setattr(self, "_tam", (e.width, e.height)) or self.draw()))
 
     def _drag(self, e):
         if not self.enabled:
@@ -402,7 +424,7 @@ class Slider(tk.Canvas):
 
     def set_enabled(self, on):
         self.enabled = on
-        self.configure(cursor="hand2" if on else "arrow")
+        self.configure(cursor="arrow")
         self.draw()
 
     def draw(self):
@@ -427,7 +449,7 @@ class Toggle(tk.Canvas):
     """Chave liga/desliga (estilo iOS)."""
 
     def __init__(self, parent, value=False, command=None, bg=SURF):
-        super().__init__(parent, width=48, height=28, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        super().__init__(parent, width=48, height=28, bg=bg, highlightthickness=0, bd=0)
         self.value, self.command = bool(value), command
         self.bind("<Button-1>", self._click)
         self.draw()

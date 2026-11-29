@@ -32,6 +32,8 @@ Invoke-WebRequest 'https://github.com/gyroflow/mp4-merge/releases/download/v0.1.
 Write-Host "código $Ver"
 Get-ChildItem $Src -File | Where-Object { $_.Extension -in '.py', '.pyw', '.ico', '.png', '.txt' } | Copy-Item -Destination $Stage -Force
 Copy-Item (Join-Path $Src 'luts\*.cube') (Join-Path $Stage 'luts') -Force
+New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'tkdnd') | Out-Null
+Copy-Item (Join-Path $Src 'tkdnd\win-x64') (Join-Path $Stage 'tkdnd') -Recurse -Force
 
 Write-Host "teste rápido"
 $py = Join-Path $Stage 'python\python.exe'

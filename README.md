@@ -42,6 +42,13 @@ Também no painel: **Fila** (ver e remover o que está sendo estabilizado), **No
 
 Feito por Yuri Paroneto
 
+## Novidades da 2.2 (atualizada)
+- Janela única estilo editor: projeto e vídeos à esquerda, visor no centro, ajustes à direita.
+- Visor com prévia leve (toca liso) e linha do tempo com Início/Fim arrastáveis; "Exportar trecho" nos vídeos prontos.
+- Remove sozinho o início e o fim parados (decolagem/pouso) pelo giro.
+- Arraste vídeos, pastas ou o cartão para a janela ou para o ícone do app.
+- Cor opcional ("Exportar com cor"), com código próprio: exposição, balanço de branco (Kelvin/Tint), contraste, altas, fade, saturação e look Fuji Clássico.
+
 ## Novidades da 2.1
 - Brutos copiados direto para `<Evento>/BRUTOS` (aparecem na hora, antes de estabilizar).
 - Fila com rolagem, **Pausar / Retomar** (o render congela e continua de onde parou) e **Cancelar tudo**.

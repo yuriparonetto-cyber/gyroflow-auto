@@ -54,7 +54,8 @@ DEFAULT_CONFIG = {
     "correcao_lente": 100,      # Correção de lente (0–100): 0 = mantém o olho de peixe
     "horizonte": False,         # Nivelamento de horizonte
     "proporcao": "original",    # original | 16:9 | 4:3 | 9:16 | 1:1
-    "cortar_parado": True,      # corta o começo (antes de decolar) e o fim (depois de pousar) pelo giro
+    "cortar_parado": True,
+    "cor_ativa": False,         # painel "Exportar com cor": cada vídeo estabilizado também sai com cor      # corta o começo (antes de decolar) e o fim (depois de pousar) pelo giro
     "refazer_antigos": False,
     "guardar_brutos": True,     # copia os brutos do cartão direto para <Evento>/BRUTOS (dá para refazer sem o cartão)
     "pasta_brutos": "BRUTOS",
@@ -856,7 +857,7 @@ def process_cached_job(job, cfg, event_dir: Path, reg):
         if c:
             trim = (c["in_ms"], c["out_ms"])
             log(f"  corte automático: {tempo_txt(c['in_ms'])} → {tempo_txt(c['out_ms'])} "
-                f"(de {tempo_txt(c['dur_ms'])}; tira o chão antes de decolar e depois de pousar)")
+                f"(de {tempo_txt(c['dur_ms'])}; remove o início e o fim parados)")
     fila_set(jid, estado="estabilizando")
     rendered = run_gyroflow(src, cfg, job["info"], jobdir, out_name, jid, trim)
     if manual:  # corte já usado: tira do arquivo
@@ -898,6 +899,13 @@ def process_cached_job(job, cfg, event_dir: Path, reg):
         save_json(REGISTRY_FILE, reg)
     shutil.rmtree(jobdir, ignore_errors=True)  # limpa o cache (o JUNTO e o que sobrou)
     log(f"  OK -> {final}")
+    # "Exportar com cor" ligado no painel: gera também o *_COR.mp4 com os ajustes de cor
+    if load_json(CONFIG_FILE, DEFAULT_CONFIG).get("cor_ativa"):
+        fila_set(jid, estado="aplicando cor")
+        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("cor.py")), str(final)],
+                           cwd=str(Path(__file__).parent), capture_output=True, text=True, errors="replace")
+        if r.returncode != 0:
+            log(f"  aviso: a cor falhou em {final.name}: {(r.stderr or r.stdout)[-300:]}")
 
 
 def event_path(cfg, nome):
@@ -945,6 +953,9 @@ def save_events(cfg):
     save_json(CONFIG_FILE, cur)
 
 
+SO_ARQUIVOS = {}  # pasta -> nomes: arquivos soltos no app (só esses, não a pasta toda)
+
+
 def handle_card(vol: Path, worker: Worker, refazer=False):
     cfg = load_json(CONFIG_FILE, DEFAULT_CONFIG)
     pct = int(cfg.get("suavidade_pct") or 60)
@@ -952,6 +963,9 @@ def handle_card(vol: Path, worker: Worker, refazer=False):
     vname = P.volume_label(vol)
     reg = registro()
     vids = scan_card(vol)
+    so = SO_ARQUIVOS.pop(str(vol), None) if refazer == "pasta" else None
+    if so:
+        vids = [(c, f) for c, f in vids if f.name in so]
     if not vids:
         if refazer:
             notify(vname, "Nenhum vídeo da GoPro/O4 neste cartão.")
@@ -1301,6 +1315,8 @@ def main():
             except Exception:
                 pass
             pasta = Path(pedido["pasta"]) if isinstance(pedido, dict) and pedido.get("pasta") else None
+            if pasta and pedido.get("so"):
+                SO_ARQUIVOS[str(pasta)] = set(pedido["so"])
             if pasta:
                 if not pasta.is_dir():
                     notify("Refazer", f"Pasta não encontrada: {pasta.name}", sound="Basso")

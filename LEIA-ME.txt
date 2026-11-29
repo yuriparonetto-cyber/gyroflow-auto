@@ -43,6 +43,18 @@ ANTES DE INSTALAR
    Área de Trabalho e já abre.
 3. Na primeira vez, aceite quando o Mac pedir acesso a volumes removíveis — sem isso ele não consegue ler o cartão nem salvar os vídeos.
 
+NOVIDADES DESTA VERSÃO
+- Tudo numa janela só: à esquerda o projeto e a lista de vídeos (com a fila e o
+  Remover de cada um), no centro o visor e o "Agora", à direita os ajustes.
+- Visor com prévia leve (toca liso), linha do tempo com alças de Início (I) e
+  Fim (O) arrastáveis. Vídeo na fila: "Salvar corte". Vídeo pronto: "Exportar
+  trecho" (grava só o pedaço, na hora, sem perder qualidade).
+- Arraste vídeos, a pasta do evento ou o cartão para a janela (ou para o ícone
+  do app): ele entende de onde vem e começa a estabilizar.
+- Cor: ligue "Exportar com cor" para cada vídeo sair também com cor (*_COR.mp4),
+  com Exposição, Balanço de branco, Tint, Contraste, Altas, Fade, Saturação e o
+  look Fuji Clássico. Desligado, nada é convertido.
+
 Uso no Mac:
 - O app abre um PAINEL: mostra se está ligado, o vídeo que está estabilizando
   (com % e quanto falta), o último evento e tudo o que aconteceu.
@@ -57,9 +69,9 @@ Uso no Mac:
   dá para remover um vídeo (ele não volta ao plugar o cartão de novo).
 - "❚❚ Pausar" congela o render e continua de onde parou em "▶ Retomar".
   "Cancelar tudo" para o render atual e esvazia a fila. Aparecem no painel e na Fila.
-- Corta o chão sozinho: pelo giro ele vê quando o drone decola e quando pousa e só
+- Remove o início e o fim parados: pelo giro ele vê quando o drone decola e pousa e só
   estabiliza o voo (o bruto fica inteiro em BRUTOS). Liga/desliga em Ajustar… >
-  "Cortar o chão". Na Fila, "▶ Ver / cortar" toca o vídeo e deixa marcar
+  "Remover início e fim parados". Na Fila, "▶ Ver / cortar" toca o vídeo e deixa marcar
   Início (I) e Fim (O) na mão — espaço toca/pausa, setas andam 1 s.
 - Card "Estabilizados": quantos vídeos tem no projeto atual (e o total). "Limpar"
   zera só o contador — não apaga nenhum vídeo.

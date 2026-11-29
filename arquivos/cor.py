@@ -117,6 +117,21 @@ def baked_lut(conv_path, look_path, mix, size=65):
     return out
 
 
+def parametros_cor(cfg):
+    """Ajustes da janela de Cor (cor_params). Sem eles: o look antigo (lut_look a look_pct %)."""
+    import look as LK
+    p = cfg.get("cor_params")
+    if not isinstance(p, dict):
+        p = {"look": cfg.get("lut_look") or "", "look_pct": cfg.get("look_pct", 50)}
+    return LK.completar(p)
+
+
+def limpar_luts_velhos(manter=40):
+    velhos = sorted(LUT_DIR.glob("look_*.cube"), key=lambda f: f.stat().st_mtime, reverse=True)[manter:]
+    for f in velhos:
+        f.unlink(missing_ok=True)
+
+
 def conv_for(name, cfg):
     if re.match(r"^DJI_", name, re.I):
         return LUT_DIR / cfg["lut_o4"]
@@ -142,16 +157,17 @@ def cor_status(**d):
 def apply_color(src: Path, cfg, idx=1, total=1):
     out = src.with_name(src.stem + cfg["sufixo_cor"] + ".mp4")
     if out.exists():
-        ga.log(f"  cor já existe: {out.name}")
-        return None
+        ga.log(f"  cor já existia: {out.name} — refazendo com os ajustes atuais")
     conv = conv_for(src.name, cfg)
     if not conv:
         ga.log(f"  pulei {src.name}: câmera desconhecida")
         return None
-    look = LUT_DIR / cfg["lut_look"] if cfg.get("lut_look") else None
-    lut = baked_lut(conv, look, cfg["look_pct"] / 100.0)
+    import look as LK
+    params = parametros_cor(cfg)
+    lut = LK.assar_lut(conv, params, LUT_DIR)
+    limpar_luts_velhos()
     r = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=color_range,bit_rate:format=bit_rate,duration", "-of", "json", str(src)],
+                        "stream=color_range,bit_rate,width,height:format=bit_rate,duration", "-of", "json", str(src)],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     d = json.loads(r.stdout)
     st = d["streams"][0]
@@ -159,8 +175,9 @@ def apply_color(src: Path, cfg, idx=1, total=1):
     mbps = int(min(max(int(st.get("bit_rate") or d["format"].get("bit_rate") or 1e8) / 1e6, 40), 200))
     dur = float(d["format"].get("duration") or 0)
     lutname = lut.name  # rodamos dentro de LUT_DIR para não ter espaço no caminho do filtro
+    efeitos = LK.filtros_efeitos(params, largura=int(st.get("width") or 3840), altura=int(st.get("height") or 2160), semente=idx)
     g = (f"[0:v]scale=in_range={rng}:in_color_matrix=bt709:out_range=pc,format=gbrp16le,"
-         f"lut3d=file={lutname}:interp=tetrahedral,"
+         f"lut3d=file={lutname}:interp=tetrahedral," + (efeitos + ",format=gbrp16le," if efeitos else "") +
          f"scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=p010le[v]")
     tmp = src.with_name(src.stem + cfg["sufixo_cor"] + ".part.mp4")
     enc = pick_encoder(cfg)
@@ -170,7 +187,7 @@ def apply_color(src: Path, cfg, idx=1, total=1):
            "-map", "[v]", "-map", "0:a?", "-c:a", "copy", "-map_metadata", "0",
            "-c:v", enc["nome"]] + [a for a in enc["args"] if a not in ("-pix_fmt", "p010le", "yuv420p10le")] + rate + ["-tag:v", "hvc1",
            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
-           "-movflags", "+faststart+use_metadata_tags", "-metadata", f"comment=LUT {conv.stem} + {cfg.get('lut_look')} {cfg['look_pct']}%",
+           "-movflags", "+faststart+use_metadata_tags", "-metadata", f"comment=Gyroflow Auto cor: {conv.stem} + {params.get('look') or 'sem look'} {params['look_pct']}%",
            str(tmp)]
     t0 = time.time()
     st = dict(ativo=True, arquivo=out.name, pasta=src.parent.name, i=idx, n=total, pct=0.0, eta=0, decorrido=0)
@@ -226,8 +243,9 @@ def main(args):
         ga.log(f"Cor: nenhum vídeo *{cfg['sufixo']}*.mp4 em {', '.join(args)}")
         ga.notify("Cor", f"Nenhum vídeo estabilizado encontrado em {Path(args[0]).name if args else 'nessa pasta'}.")
         return
-    ga.log(f"=== Cor sob demanda: {len(files)} vídeo(s) — look {cfg.get('lut_look')} {cfg['look_pct']}% ===")
-    ga.notify("Aplicando cor", f"{len(files)} vídeo(s) — {cfg['look_pct']}% de look")
+    pc = parametros_cor(cfg)
+    ga.log(f"=== Cor sob demanda: {len(files)} vídeo(s) — {json.dumps(pc, ensure_ascii=False)} ===")
+    ga.notify("Aplicando cor", f"{len(files)} vídeo(s)")
     ok = err = 0
     try:
         for i, f in enumerate(files, 1):
