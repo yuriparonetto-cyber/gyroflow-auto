@@ -57,6 +57,10 @@ Uso no Mac:
   dá para remover um vídeo (ele não volta ao plugar o cartão de novo).
 - "❚❚ Pausar" congela o render e continua de onde parou em "▶ Retomar".
   "Cancelar tudo" para o render atual e esvazia a fila. Aparecem no painel e na Fila.
+- Corta o chão sozinho: pelo giro ele vê quando o drone decola e quando pousa e só
+  estabiliza o voo (o bruto fica inteiro em BRUTOS). Liga/desliga em Ajustar… >
+  "Cortar o chão". Na Fila, "▶ Ver / cortar" toca o vídeo e deixa marcar
+  Início (I) e Fim (O) na mão — espaço toca/pausa, setas andam 1 s.
 - Card "Estabilizados": quantos vídeos tem no projeto atual (e o total). "Limpar"
   zera só o contador — não apaga nenhum vídeo.
 - Atualização: quando sai versão nova, aparece "Nova versão disponível" no topo do

@@ -415,7 +415,7 @@ c_s = V.Card(grid, pad=20)
 c_s.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
 V.caps(c_s.body, "Estabilização").pack(anchor="w")
 AJ_PADRAO = {"suavidade_pct": 60, "corte_vel": 50, "corte_estatico": False, "correcao_lente": 100,
-             "horizonte": False, "proporcao": "original"}
+             "horizonte": False, "proporcao": "original", "cortar_parado": True}
 PROPORCOES = ["original", "16:9", "4:3", "9:16", "1:1"]
 
 
@@ -428,7 +428,8 @@ def aj_resumo():
     corte = "estático" if a["corte_estatico"] else str(a["corte_vel"])
     l1 = f"Uniformidade {a['suavidade_pct']}  ·  Corte {corte}"
     l2 = f"Lente {a['correcao_lente']}  ·  Horizonte {'on' if a['horizonte'] else 'off'}  ·  " + \
-         ("Original" if a["proporcao"] == "original" else a["proporcao"])
+         ("Original" if a["proporcao"] == "original" else a["proporcao"]) + \
+         ("  ·  Corta chão" if a["cortar_parado"] else "")
     if len(l1) > 30:
         l1 = l1.replace("Uniformidade", "Unif.")
     return l1, l2
@@ -491,6 +492,11 @@ def abrir_ajustes():
     seg_p.pack(anchor="w", pady=(8, 0))
     V.label(b, "Original = sem corte (8:7 da GoPro, 4:3 da O4). As outras cortam o centro.", 11, DIM,
             wraplength=420).pack(anchor="w", pady=(6, 0))
+    tk.Frame(b, bg=LINE, height=1).pack(fill="x", pady=(16, 4))
+    t_chao = linha_toggle("Cortar o chão (antes de decolar e depois de pousar)", a["cortar_parado"])
+    V.label(b, "Pelo giro: tira o começo e o fim com a câmera parada. Estabiliza mais rápido. "
+               "Dá para ajustar o corte de cada vídeo na Fila (▶ Ver / cortar).", 11, DIM,
+            wraplength=420).pack(anchor="w")
 
     bot = tk.Frame(b, bg=SURF)
     bot.pack(fill="x", pady=(22, 0))
@@ -502,10 +508,12 @@ def abrir_ajustes():
         t_est.set(AJ_PADRAO["corte_estatico"]); estatico(AJ_PADRAO["corte_estatico"])
         s_len.set(AJ_PADRAO["correcao_lente"]); b_len.config(text=str(AJ_PADRAO["correcao_lente"]))
         seg_p.set("original")
+        t_chao.set(AJ_PADRAO["cortar_parado"])
 
     def aplicar():
         novo = {"horizonte": t_hor.value, "suavidade_pct": s_uni.value, "corte_vel": s_cor.value,
-                "corte_estatico": t_est.value, "correcao_lente": s_len.value, "proporcao": seg_p.value}
+                "corte_estatico": t_est.value, "correcao_lente": s_len.value, "proporcao": seg_p.value,
+                "cortar_parado": t_chao.value}
         for k, v in novo.items():
             cfg_set(k, v)
         top.destroy()
@@ -633,8 +641,275 @@ def criar_controles(pai, bg):
 
 
 COR_ESTADO = {"estabilizando": BLUE, "juntando": ACC2, "copiando": ACC2, "na fila": MUTED,
-              "aguardando cópia": DIM, "removendo": ERR, "pausado": WARN}
+              "aguardando cópia": DIM, "removendo": ERR, "pausado": WARN, "analisando": ACC1}
 janela_fila = {"top": None}
+
+
+# ---------- ver / cortar um vídeo da fila (play + in/out) ----------
+CORTES = P.APP_DIR / "cortes.json"
+
+
+def ler_cortes():
+    try:
+        return json.loads(CORTES.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def salvar_cortes(d):
+    tmp = P.APP_DIR / f"cortes.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, CORTES)
+
+
+def mmss(ms):
+    s_ = int(round((ms or 0) / 1000))
+    return f"{s_ // 60}:{s_ % 60:02d}"
+
+
+def corte_do_item(it):
+    m = ler_cortes().get(it.get("id"))
+    if m and m.get("sem_corte"):
+        return "sem corte"
+    if m:
+        return f"✂ {mmss(m['in_ms'])}–{mmss(m['out_ms'])} (seu)"
+    a = it.get("corte_auto")
+    if a:
+        return f"✂ {mmss(a['in_ms'])}–{mmss(a['out_ms'])} (auto)"
+    return ""
+
+
+def _duracao(f):
+    try:
+        r = subprocess.run([P.tool("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)],
+                           capture_output=True, text=True, timeout=30)
+        return float(r.stdout.strip()) * 1000
+    except Exception:
+        return 0.0
+
+
+def abrir_corte(item):
+    arquivos = [Path(a) for a in item.get("arquivos") or [] if Path(a).exists()]
+    if not arquivos:
+        toast("O vídeo ainda não foi copiado")
+        return
+    jid = item["id"]
+    # vários pedaços (O4 cortada): toca em sequência, como se fosse um vídeo só
+    if len(arquivos) > 1:
+        lista = P.APP_DIR / f"corte_{abs(hash(jid))}.txt"
+        lista.write_text("".join(f"file '{str(a)}'\n" for a in arquivos), encoding="utf-8")
+        entrada = ["-f", "concat", "-safe", "0", "-i", str(lista)]
+    else:
+        entrada = ["-i", str(arquivos[0])]
+    dur = sum(_duracao(a) for a in arquivos) or 1.0
+    auto = item.get("corte_auto")
+    m = ler_cortes().get(jid)
+    if m and not m.get("sem_corte"):
+        ini, fim = m["in_ms"], m["out_ms"]
+    elif m:
+        ini, fim = 0.0, dur
+    elif auto:
+        ini, fim = auto["in_ms"], auto["out_ms"]
+    else:
+        ini, fim = 0.0, dur
+    st = {"pos": ini, "in": ini, "out": fim, "proc": None, "tocando": False, "img": None, "gen": 0}
+    W, H = 640, 360
+    hw = ["-hwaccel", "videotoolbox"] if P.IS_MAC else ["-hwaccel", "auto"]
+
+    top = tk.Toplevel(root, bg=BG)
+    top.title(f"Ver / cortar — {item.get('nome', '')}")
+    top.resizable(False, False)
+    top.transient(root)
+    card = V.Card(top, pad=20, radius=20, width=W + 40)
+    card.pack(padx=14, pady=14)
+    b = card.body
+    V.label(b, item.get("nome", ""), 16, TEXT, "bold").pack(anchor="w")
+    V.label(b, "Marque onde começa e onde termina. Só esse trecho é estabilizado (o bruto fica inteiro em BRUTOS).",
+            11, DIM, wraplength=W).pack(anchor="w", pady=(2, 10))
+    tela = tk.Label(b, bg="#000000", width=W, height=H)
+    tela.pack()
+    lin = tk.Canvas(b, width=W, height=44, bg=SURF, highlightthickness=0, cursor="hand2")
+    lin.pack(pady=(10, 0))
+    info = V.label(b, "", 12, MUTED)
+    info.pack(anchor="w", pady=(6, 0))
+
+    def x_de(ms):
+        return 4 + (W - 8) * max(0.0, min(1.0, ms / dur))
+
+    def desenha():
+        lin.delete("all")
+        lin.create_rectangle(4, 14, W - 4, 30, fill=SURF2, outline=LINE)
+        if auto:
+            lin.create_rectangle(x_de(auto["in_ms"]), 32, x_de(auto["out_ms"]), 35, fill=ACC2, outline="")
+        lin.create_rectangle(x_de(st["in"]), 14, x_de(st["out"]), 30, fill=ACC1, outline="")
+        for ms in (st["in"], st["out"]):
+            lin.create_line(x_de(ms), 8, x_de(ms), 36, fill=TEXT, width=2)
+        xp = x_de(st["pos"])
+        lin.create_line(xp, 4, xp, 40, fill=WARN, width=2)
+        info.config(text=f"Agora {mmss(st['pos'])} / {mmss(dur)}      Início {mmss(st['in'])}   ·   Fim {mmss(st['out'])}"
+                         f"   ·   fica {mmss(st['out'] - st['in'])}"
+                         + (f"      (automático: {mmss(auto['in_ms'])}–{mmss(auto['out_ms'])})" if auto else ""))
+
+    def mostra_ppm(dados):
+        try:
+            st["img"] = tk.PhotoImage(data=dados, format="ppm")
+            tela.config(image=st["img"])
+        except Exception:
+            pass
+
+    def para():
+        st["tocando"] = False
+        st["gen"] += 1
+        p = st["proc"]
+        st["proc"] = None
+        if p and p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        btn_play.set_text("▶  Tocar")
+
+    def quadro(ms):
+        """Mostra um quadro parado na posição ms."""
+        def tarefa(g=st["gen"]):
+            try:
+                r = subprocess.run([P.tool("ffmpeg"), "-v", "error", *hw, "-ss", f"{ms / 1000:.3f}", *entrada,
+                                    "-frames:v", "1", "-vf", f"scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2", "-f", "image2pipe", "-vcodec", "ppm", "-"],
+                                   capture_output=True, timeout=30)
+                if r.stdout and g == st["gen"]:
+                    root.after(0, lambda: mostra_ppm(r.stdout))
+            except Exception:
+                pass
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def tocar():
+        if st["tocando"]:
+            para()
+            quadro(st["pos"])
+            return
+        para()
+        st["tocando"] = True
+        g = st["gen"]
+        btn_play.set_text("❚❚  Pausar")
+        fps = 15
+        p = subprocess.Popen([P.tool("ffmpeg"), "-v", "error", *hw, "-ss", f"{st['pos'] / 1000:.3f}", *entrada,
+                              "-vf", f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                              f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2", "-f", "image2pipe", "-vcodec", "ppm", "-"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        st["proc"] = p
+        quadros = []
+        tam = W * H * 3
+
+        def le():
+            cab = b"P6\n%d %d\n255\n" % (W, H)
+            while st["gen"] == g:
+                h = p.stdout.read(len(cab))
+                if len(h) < len(cab):
+                    break
+                px = p.stdout.read(tam)
+                if len(px) < tam:
+                    break
+                while len(quadros) > 30 and st["gen"] == g:
+                    time.sleep(0.01)
+                quadros.append(h + px)
+        threading.Thread(target=le, daemon=True).start()
+        t0 = {"t": time.time(), "pos": st["pos"], "n": 0}
+
+        def mostra():
+            if st["gen"] != g:
+                return
+            if quadros:
+                mostra_ppm(quadros.pop(0))
+                t0["n"] += 1
+                st["pos"] = min(dur, t0["pos"] + t0["n"] * 1000 / fps)
+                desenha()
+            elif p.poll() is not None:
+                para()
+                return
+            top.after(int(1000 / fps), mostra)
+        mostra()
+
+    def ir(ms):
+        st["pos"] = max(0.0, min(dur, ms))
+        estava = st["tocando"]
+        para()
+        desenha()
+        if estava:
+            tocar()
+        else:
+            quadro(st["pos"])
+
+    def clique(e):
+        ir((e.x - 4) / (W - 8) * dur)
+
+    lin.bind("<Button-1>", clique)
+    lin.bind("<B1-Motion>", lambda e: (st.__setitem__("pos", max(0.0, min(dur, (e.x - 4) / (W - 8) * dur))), desenha()))
+    lin.bind("<ButtonRelease-1>", clique)
+
+    def marca_in():
+        st["in"] = min(st["pos"], st["out"] - 1000)
+        desenha()
+
+    def marca_out():
+        st["out"] = max(st["pos"], st["in"] + 1000)
+        desenha()
+
+    def usa_auto():
+        if auto:
+            st["in"], st["out"] = auto["in_ms"], auto["out_ms"]
+        else:
+            st["in"], st["out"] = 0.0, dur
+        desenha()
+
+    def sem_corte():
+        st["in"], st["out"] = 0.0, dur
+        desenha()
+
+    def salvar():
+        d = ler_cortes()
+        if st["in"] <= 500 and st["out"] >= dur - 500:
+            d[jid] = {"sem_corte": True}
+        elif auto and abs(st["in"] - auto["in_ms"]) < 500 and abs(st["out"] - auto["out_ms"]) < 500:
+            d.pop(jid, None)  # igual ao automático
+        else:
+            d[jid] = {"in_ms": round(st["in"]), "out_ms": round(st["out"])}
+        salvar_cortes(d)
+        fechar()
+        toast(f"Corte salvo: {mmss(st['in'])}–{mmss(st['out'])}")
+
+    def fechar():
+        para()
+        top.destroy()
+
+    r1 = tk.Frame(b, bg=SURF)
+    r1.pack(fill="x", pady=(12, 0))
+    btn_play = V.Button(r1, "▶  Tocar", tocar, "primary", size=12, height=32, padx=14, width=110)
+    btn_play.pack(side="left")
+    V.Button(r1, "−5 s", lambda: ir(st["pos"] - 5000), "ghost", size=12, height=32, padx=10).pack(side="left", padx=(8, 0))
+    V.Button(r1, "+5 s", lambda: ir(st["pos"] + 5000), "ghost", size=12, height=32, padx=10).pack(side="left", padx=(6, 0))
+    V.Button(r1, "Fim ]  (O)", marca_out, "ghost", size=12, height=32, padx=12).pack(side="right")
+    V.Button(r1, "[  Início  (I)", marca_in, "ghost", size=12, height=32, padx=12).pack(side="right", padx=(0, 8))
+    r2 = tk.Frame(b, bg=SURF)
+    r2.pack(fill="x", pady=(14, 0))
+    V.Button(r2, "Automático", usa_auto, "ghost", size=12, height=32, padx=12).pack(side="left")
+    V.Button(r2, "Sem corte", sem_corte, "ghost", size=12, height=32, padx=12).pack(side="left", padx=(8, 0))
+    V.Button(r2, "Salvar", salvar, "primary", size=12, height=32, padx=24).pack(side="right")
+    V.Button(r2, "Cancelar", fechar, "ghost", size=12, height=32, padx=14).pack(side="right", padx=(0, 8))
+    top.bind("<space>", lambda e: tocar())
+    for k in ("i", "I"):
+        top.bind(k, lambda e: marca_in())
+    for k in ("o", "O"):
+        top.bind(k, lambda e: marca_out())
+    top.bind("<Left>", lambda e: ir(st["pos"] - 1000))
+    top.bind("<Right>", lambda e: ir(st["pos"] + 1000))
+    top.protocol("WM_DELETE_WINDOW", fechar)
+    desenha()
+    quadro(st["pos"])
+    top.update_idletasks()
+    x = root.winfo_rootx() + (root.winfo_width() - top.winfo_reqwidth()) // 2
+    top.geometry(f"+{max(0, x)}+{root.winfo_rooty() + 40}")
+    top.focus_force()
 
 
 def abrir_fila():
@@ -728,7 +1003,7 @@ def abrir_fila():
         for i in itens:
             if i["id"] in REMOVENDO:
                 i["estado"] = "removendo"
-        sig = json.dumps([(i["id"], i.get("estado")) for i in itens])
+        sig = json.dumps([(i["id"], i.get("estado"), corte_do_item(i), bool(i.get("arquivos"))) for i in itens])
         if sig != estado["sig"]:
             estado["sig"] = sig
             for w in lista.winfo_children():
@@ -744,6 +1019,9 @@ def abrir_fila():
                 if it.get("estado") != "removendo":
                     V.Button(inner, "Remover", lambda i=it: remover(i), "danger", size=11, height=30, padx=14,
                              bg=SURF2).pack(side="right")
+                    if it.get("arquivos") and it.get("estado") in ("na fila", "pausado", "analisando"):
+                        V.Button(inner, "▶  Ver / cortar", lambda i=it: abrir_corte(i), "ghost", size=11, height=30,
+                                 padx=12, bg=SURF2).pack(side="right", padx=(0, 8))
                 esq = tk.Frame(inner, bg=SURF2)
                 esq.pack(side="left", fill="x", expand=True)
                 V.label(esq, it.get("nome", ""), 13, TEXT, "bold", bg=SURF2).pack(anchor="w")
@@ -751,7 +1029,9 @@ def abrir_fila():
                 sub = tk.Frame(esq, bg=SURF2)
                 sub.pack(anchor="w")
                 V.label(sub, "● " + (it.get("estado") or ""), 11, cor, bg=SURF2).pack(side="left")
-                info = "  ·  ".join(x for x in [it.get("evento", ""), f"{it['gb']} GB" if it.get("gb") else ""] if x)
+                ct = corte_do_item(it)
+                info = "  ·  ".join(x for x in [it.get("evento", ""), f"{it['gb']} GB" if it.get("gb") else "",
+                                                ct] if x)
                 V.label(sub, f"   {info}", 11, MUTED, bg=SURF2).pack(side="left")
             top.after_idle(ajusta)
         atualizar_controles()
@@ -1375,7 +1655,8 @@ atualizar()
 root.after(300, loop)
 root.after(50, anima)
 root.after(4000, checar_atualizacao)
-_demo = {"ajustes": lambda: abrir_ajustes(), "fila": lambda: abrir_fila(), "evento": lambda: novo_evento()}
+_demo = {"ajustes": lambda: abrir_ajustes(), "fila": lambda: abrir_fila(), "evento": lambda: novo_evento(),
+         "corte": lambda: abrir_corte(ler_fila()[0])}
 if os.environ.get("GFA_DEMO") in _demo:  # só para conferir o visual
     root.after(1200, _demo[os.environ["GFA_DEMO"]])
 root.mainloop()

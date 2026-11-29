@@ -10,7 +10,7 @@ Fica rodando em segundo plano. Quando um cartão (GoPro / DJI O4 Pro) é plugado
   6. registra o arquivo para nunca estabilizar de novo
 Funciona no Mac e no Windows (diferenças ficam em plataforma.py).
 """
-import json, os, re, shutil, signal, struct, subprocess, sys, threading, time, traceback
+import json, math, os, re, shutil, signal, struct, subprocess, sys, threading, time, traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -54,6 +54,7 @@ DEFAULT_CONFIG = {
     "correcao_lente": 100,      # Correção de lente (0–100): 0 = mantém o olho de peixe
     "horizonte": False,         # Nivelamento de horizonte
     "proporcao": "original",    # original | 16:9 | 4:3 | 9:16 | 1:1
+    "cortar_parado": True,      # corta o começo (antes de decolar) e o fim (depois de pousar) pelo giro
     "refazer_antigos": False,
     "guardar_brutos": True,     # copia os brutos do cartão direto para <Evento>/BRUTOS (dá para refazer sem o cartão)
     "pasta_brutos": "BRUTOS",
@@ -316,7 +317,7 @@ def gopro_readout_ms(path: Path):
     return None
 
 
-def build_preset(cfg, info, out_dir: Path, out_name: str, src: Path = None):
+def build_preset(cfg, info, out_dir: Path, out_name: str, src: Path = None, trim=None):
     stab = {}
     try:
         pre = P.gyro_default_preset()
@@ -360,11 +361,13 @@ def build_preset(cfg, info, out_dir: Path, out_name: str, src: Path = None):
     preset = {"version": 2, "output": out}
     if stab:
         preset["stabilization"] = stab
+    if trim:  # só estabiliza este trecho (ms) — o resto do vídeo nem é processado
+        preset["trim_ranges_ms"] = [[float(trim[0]), float(trim[1])]]
     return json.dumps(preset), json.dumps({k: out[k] for k in ("output_folder", "output_filename", "output_width", "output_height")})
 
 
-def run_gyroflow(src: Path, cfg, info, out_dir: Path, out_name: str, jid=None):
-    preset, params = build_preset(cfg, info, out_dir, out_name, src)
+def run_gyroflow(src: Path, cfg, info, out_dir: Path, out_name: str, jid=None, trim=None):
+    preset, params = build_preset(cfg, info, out_dir, out_name, src, trim)
     cmd = [GYROFLOW, str(src), "-f", "--stdout-progress", "--preset", preset, "-p", params]
     if cfg.get("dispositivo_gpu") is not None:
         cmd += ["-b", str(cfg["dispositivo_gpu"])]
@@ -689,6 +692,88 @@ def read_source_meta(path: Path):
     }
 
 
+# ---- corte automático: decolagem / pouso pelo giro --------------------------------------
+CORTES_FILE = APP_DIR / "cortes.json"   # cortes feitos à mão no painel: {id: {"in_ms", "out_ms"} | {"sem_corte": true}}
+
+
+def _qmul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return (w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2)
+
+
+def analisar_voo(src: Path):
+    """Lê a orientação da câmera (sem renderizar, ~1 s) e acha quando o drone decola e pousa.
+    Devolve {"in_ms", "out_ms", "dur_ms"} ou None (sem dados de giro / não vale a pena cortar).
+    Regra: parado no chão o giro fica perto de 0°/s; voando passa fácil de 6°/s."""
+    if not GYROFLOW:
+        return None
+    out = src.with_name(src.stem + "_giro.json")
+    campos = ("{ 'original': { 'gyroscope': false, 'accelerometer': false, 'quaternion': true, 'euler_angles': false },"
+              " 'stabilized': { 'quaternion': false, 'euler_angles': false },"
+              " 'zooming': { 'minimal_fovs': false, 'fovs': false, 'focal_length': false } }")
+    try:
+        subprocess.run([GYROFLOW, str(src), "--export-metadata", f"3:{out}", "--export-metadata-fields", campos],
+                       capture_output=True, timeout=180)
+        d = json.loads(out.read_text(encoding="utf-8"))
+    except Exception as e:
+        log(f"  corte automático: não consegui ler o giro de {src.name} ({e})")
+        return None
+    finally:
+        out.unlink(missing_ok=True)
+    d = [x for x in d if x.get("org_quat")]
+    d.sort(key=lambda x: x["frame"])
+    if len(d) < 60:
+        return None
+    t, w = [], []
+    for a, b in zip(d, d[1:]):
+        dt = (b["timestamp_ms"] - a["timestamp_ms"]) / 1000
+        if dt <= 0:
+            continue
+        qa = a["org_quat"]
+        r = _qmul((qa[0], -qa[1], -qa[2], -qa[3]), b["org_quat"])
+        ang = 2 * math.atan2(math.sqrt(r[1] ** 2 + r[2] ** 2 + r[3] ** 2), abs(r[0]))
+        t.append(b["timestamp_ms"])
+        w.append(math.degrees(ang) / dt)
+    if not w:
+        return None
+    dur = d[-1]["timestamp_ms"]
+    fps = len(w) / max(1e-3, (t[-1] - t[0]) / 1000)
+    jan = max(3, int(fps))  # média de ~1 s
+    acum = [0.0]
+    for v in w:
+        acum.append(acum[-1] + v)
+    media = [(acum[min(len(w), i + jan)] - acum[i]) / (min(len(w), i + jan) - i) for i in range(len(w))]
+    LIMITE = 6.0  # °/s
+    mov = [m > LIMITE for m in media]
+    if sum(mov) < 0.2 * len(mov):  # quase tudo parado (tripé, mesa…): não é voo, não corta
+        return None
+    ini = next(i for i, m in enumerate(mov) if m)
+    fim = len(mov) - 1 - next(i for i, m in enumerate(reversed(mov)) if m)
+    in_ms = max(0.0, t[ini] - 1500)                       # 1,5 s antes de decolar
+    out_ms = min(dur, t[min(len(t) - 1, fim + jan)] + 2000)  # 2 s depois de pousar
+    if in_ms < 3000:   # menos de 3 s parado no começo: não vale cortar
+        in_ms = 0.0
+    if dur - out_ms < 3000:
+        out_ms = dur
+    if in_ms == 0 and out_ms == dur:
+        return None
+    return {"in_ms": round(in_ms), "out_ms": round(out_ms), "dur_ms": round(dur)}
+
+
+def ler_corte_manual(jid):
+    try:
+        return json.loads(CORTES_FILE.read_text(encoding="utf-8")).get(jid)
+    except Exception:
+        return None
+
+
+def tempo_txt(ms):
+    s = int(round(ms / 1000))
+    return f"{s // 60}:{s % 60:02d}"
+
+
 def restore_metadata(out: Path, meta, codec):
     """Remux sem recodificar: devolve tags de cor, metadados da câmera e datas do arquivo."""
     fixed = out.with_name(out.stem + "_meta.mp4")
@@ -757,8 +842,30 @@ def process_cached_job(job, cfg, event_dir: Path, reg):
     out_name = src.stem + cfg["sufixo"] + extra + ".mp4"
     if jid in CANCEL:
         raise Cancelado()
+    # corte: o que a pessoa marcou no painel manda; senão, o automático (decolagem / pouso)
+    trim = None
+    manual = ler_corte_manual(jid) if jid else None
+    if manual and not manual.get("sem_corte"):
+        trim = (manual["in_ms"], manual["out_ms"])
+        log(f"  corte marcado no painel: {tempo_txt(trim[0])} → {tempo_txt(trim[1])}")
+    elif not manual and cfg.get("cortar_parado", True):
+        if len(cache_files) > 1 or "corte_auto" not in job:
+            fila_set(jid, estado="analisando")
+            job["corte_auto"] = analisar_voo(src)
+        c = job.get("corte_auto")
+        if c:
+            trim = (c["in_ms"], c["out_ms"])
+            log(f"  corte automático: {tempo_txt(c['in_ms'])} → {tempo_txt(c['out_ms'])} "
+                f"(de {tempo_txt(c['dur_ms'])}; tira o chão antes de decolar e depois de pousar)")
     fila_set(jid, estado="estabilizando")
-    rendered = run_gyroflow(src, cfg, job["info"], jobdir, out_name, jid)
+    rendered = run_gyroflow(src, cfg, job["info"], jobdir, out_name, jid, trim)
+    if manual:  # corte já usado: tira do arquivo
+        try:
+            d = json.loads(CORTES_FILE.read_text(encoding="utf-8"))
+            d.pop(jid, None)
+            save_json(CORTES_FILE, d)
+        except Exception:
+            pass
     restore_metadata(rendered, meta, cfg["codec"])
     final = event_dir / out_name
     if final.exists():
@@ -1066,6 +1173,13 @@ def _copiar(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes, enviados):
                 fila_del(job["id"])
                 continue
             log(f"  copiado [{n}/{len(all_jobs)}] {', '.join(p.name for p in job['parts'])} -> {event}")
+            extra = {"arquivos": [str(c) for c in job["cache"]]}
+            if len(job["cache"]) == 1 and cfg.get("cortar_parado", True):
+                fila_set(job["id"], estado="analisando")
+                job["corte_auto"] = analisar_voo(job["cache"][0])
+                if job["corte_auto"]:
+                    extra["corte_auto"] = job["corte_auto"]
+            fila_set(job["id"], **extra)
             if not WORKER_STATE.get("fila"):
                 P.write_status("copiando", f"{n}/{len(all_jobs)} · {job['parts'][0].name}", evento=event)
             fila_set(job["id"], estado="na fila")
