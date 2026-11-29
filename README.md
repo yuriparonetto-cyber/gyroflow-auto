@@ -36,3 +36,13 @@ Também no painel: **Fila** (ver e remover o que está sendo estabilizado), **No
 > A versão Windows ainda está em teste. Se der erro, mande o arquivo `%LOCALAPPDATA%\GyroflowAuto\GyroflowAuto.log`.
 
 Feito por Yuri Paroneto
+
+## Novidades da 2.1
+- Brutos copiados direto para `<Evento>/BRUTOS` (aparecem na hora, antes de estabilizar).
+- Fila com rolagem, **Pausar / Retomar** (o render congela e continua de onde parou) e **Cancelar tudo**.
+- Contador de vídeos do projeto atual, com **Limpar**.
+- **Atualização pelo próprio app**: aparece "Nova versão disponível" no painel → Atualizar.
+  (Quem tem a 2.0 precisa baixar e instalar esta versão uma vez; daí em diante atualiza pelo botão.)
+- O computador não entra em repouso enquanto copia/estabiliza.
+- Acha o Gyroflow em qualquer versão (App Store, .dmg/.zip do site/GitHub, instalador, portátil, Microsoft Store) — ou escolha manualmente no painel.
+- Várias correções de estabilidade (fila travada em "removendo", cópia interrompida, registro, Windows).

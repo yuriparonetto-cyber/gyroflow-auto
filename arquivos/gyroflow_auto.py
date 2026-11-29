@@ -55,7 +55,7 @@ DEFAULT_CONFIG = {
     "horizonte": False,         # Nivelamento de horizonte
     "proporcao": "original",    # original | 16:9 | 4:3 | 9:16 | 1:1
     "refazer_antigos": False,
-    "guardar_brutos": True,     # move os brutos para <Evento>/BRUTOS em vez de apagar (dá para refazer sem o cartão)
+    "guardar_brutos": True,     # copia os brutos do cartão direto para <Evento>/BRUTOS (dá para refazer sem o cartão)
     "pasta_brutos": "BRUTOS",
     "evento_fixo": None,        # {"nome", "pasta"}: os próximos cartões vão para esse evento (escolhido no painel)   # ao plugar, refaz sozinho o que foi feito com a estabilização antiga (antes de 20/11/2026)
     # COR: só roda quando você pede pelo app (nunca automático)
@@ -101,7 +101,14 @@ def save_json(path, data):
     tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    for tentativa in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows: outro processo está lendo o arquivo
+            if tentativa == 9:
+                raise
+            time.sleep(0.2)
 
 
 def notify(title, msg, sound=None):
@@ -372,21 +379,55 @@ def run_gyroflow(src: Path, cfg, info, out_dir: Path, out_name: str, jid=None):
     error = None
     last = ""
     last_st = 0.0
+    pausa = {"total": 0.0, "pct": 0.0}
+    fim_render = threading.Event()
+
+    def vigia_pausa():
+        """Pausa pedida no painel: congela o Gyroflow e continua de onde parou quando retomar.
+        Também mata o Gyroflow se ele travar sem escrever nada (passou do tempo limite)."""
+        while not fim_render.wait(0.5):
+            if time.time() - t0 - pausa["total"] > timeout and proc.poll() is None and not pausado():
+                pausa["travou"] = True
+                P.kill_tree(proc)
+                return
+            if pausado() and proc.poll() is None and jid not in CANCEL:
+                P.suspend(proc, True)
+                ini = time.time()
+                log(f"  pausado: {out_name}")
+                while pausado() and jid not in CANCEL and not fim_render.is_set():
+                    P.write_status("pausado", out_name, pct=pausa["pct"], fila=WORKER_STATE.get("fila", 0),
+                                   evento=out_dir.name)
+                    time.sleep(1)
+                P.suspend(proc, False)
+                pausa["total"] += time.time() - ini
+                if jid not in CANCEL:
+                    log(f"  retomado: {out_name}")
+                    P.write_status("renderizando", out_name, pct=pausa["pct"], eta=0,
+                                   decorrido=round(time.time() - t0 - pausa["total"]),
+                                   fila=WORKER_STATE.get("fila", 0), evento=out_dir.name,
+                                   suavidade=cfg.get("suavidade_pct"))
+
+    threading.Thread(target=vigia_pausa, daemon=True).start()
     for line in proc.stdout:
         last = line.strip() or last
         m = re.search(r"Rendering progress: (\d+)/(\d+) frames \(([\d.]+)%\)(?: ETA ([\d.]+)s)?", line)
-        if m and time.time() - last_st > 1:
+        if m:
+            pausa["pct"] = float(m.group(3))
+        if m and time.time() - last_st > 1 and not pausado():
             last_st = time.time()
             P.write_status("renderizando", out_name, pct=float(m.group(3)), eta=float(m.group(4) or 0),
-                           decorrido=round(time.time() - t0), fila=WORKER_STATE.get("fila", 0),
+                           decorrido=round(time.time() - t0 - pausa["total"]), fila=WORKER_STATE.get("fila", 0),
                            evento=out_dir.name, suavidade=cfg.get("suavidade_pct"))
         # O Gyroflow trava em vez de sair quando dá erro: detecta e mata
         if re.search(r"\[ERROR\] \[[0-9a-f]{8}\] Error", line) or "Unable to read the video file" in line:
             error = line.strip()
             break
-        if time.time() - t0 > timeout:
+        if time.time() - t0 - pausa["total"] > timeout and not pausado():
             error = "timeout"
             break
+    fim_render.set()
+    if pausa.get("travou") and not error:
+        error = "timeout (o Gyroflow parou de responder)"
     if jid:
         RUNNING.pop(jid, None)
     if jid in CANCEL:
@@ -408,6 +449,18 @@ def run_gyroflow(src: Path, cfg, info, out_dir: Path, out_name: str, jid=None):
     return out
 
 
+def nome_bruto(bdir: Path, p: Path):
+    """Caminho do bruto em BRUTOS. Mesmo nome e mesmo tamanho = é o mesmo arquivo (reaproveita).
+    Mesmo nome mas outro arquivo (ex.: duas GoPros com GX010001) = salva como GX010001_2.MP4."""
+    alvo = bdir / p.name
+    tam = p.stat().st_size
+    i = 2
+    while alvo.exists() and alvo.stat().st_size != tam:
+        alvo = bdir / f"{p.stem}_{i}{p.suffix}"
+        i += 1
+    return alvo
+
+
 def copy_verified(src: Path, dst: Path):
     # mesmo disco (ex.: refazer a partir da pasta BRUTOS): link instantâneo em vez de copiar
     try:
@@ -417,11 +470,14 @@ def copy_verified(src: Path, dst: Path):
     except OSError:
         pass
     tmp = dst.with_suffix(dst.suffix + ".part")
-    shutil.copy2(src, tmp)  # copia preservando datas
-    if tmp.stat().st_size != src.stat().st_size:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"cópia incompleta: {src.name}")
-    os.replace(tmp, dst)
+    try:
+        shutil.copy2(src, tmp)  # copia preservando datas
+        if tmp.stat().st_size != src.stat().st_size:
+            raise RuntimeError(f"cópia incompleta: {src.name}")
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)  # cartão tirado no meio: não deixa arquivo pela metade
+        raise
 
 
 class Worker:
@@ -473,14 +529,30 @@ class Worker:
     def _run(self, job, cfg, event_dir, reg):
         with self.sem:
             try:
+                avisou = False
+                while pausado() and job.get("id") not in CANCEL:
+                    if not avisou:
+                        fila_set(job["id"], estado="pausado")
+                        avisou = True
+                    if not RUNNING:
+                        P.write_status("pausado", "Fila pausada", fila=WORKER_STATE.get("fila", 0))
+                    time.sleep(1)
+                if avisou and job.get("id") not in CANCEL:
+                    fila_set(job["id"], estado="na fila")
+                    if not RUNNING:
+                        P.write_status("ligado")
                 if job.get("id") in CANCEL:
                     raise Cancelado()
                 process_cached_job(job, cfg, event_dir, reg)
-                self.did_any = True
+                with self.lock:
+                    self.did_any = True
             except Cancelado:
                 marcar_ignorado(job, reg)
             except Exception as e:
-                self.errors += 1
+                with self.lock:
+                    self.errors += 1
+                if job.get("cache"):
+                    shutil.rmtree(job["cache"][0].parent, ignore_errors=True)
                 log(f"ERRO em {job['parts'][0].name}: {e}\n{traceback.format_exc()}")
                 notify("Erro ao estabilizar", f"{job['parts'][0].name}: {e}", sound="Basso")
             finally:
@@ -532,17 +604,38 @@ def ler_remocoes():
     """O painel pede para tirar vídeos da fila: marca e, se estiver renderizando, para o Gyroflow."""
     if not REMOVER_FILE.exists():
         return
+    meu = APP_DIR / f"remover.{os.getpid()}.lendo"
     try:
-        ids = json.loads(REMOVER_FILE.read_text(encoding="utf-8"))
+        os.replace(REMOVER_FILE, meu)
+        ids = json.loads(meu.read_text(encoding="utf-8"))
     except Exception:
         ids = []
-    REMOVER_FILE.unlink(missing_ok=True)
+    finally:
+        try:
+            meu.unlink(missing_ok=True)
+        except Exception:
+            pass
+    if "*" in ids:  # Cancelar tudo
+        with fila_lock:
+            ids = list(FILA.keys())
+        log(f"  cancelar tudo: {len(ids)} vídeo(s)")
     for jid in ids:
-        CANCEL.add(jid)
-        fila_set(jid, estado="removendo")
+        with fila_lock:
+            if jid not in FILA:
+                continue  # já terminou: não deixa um item fantasma "removendo" na fila
+            CANCEL.add(jid)
+            FILA[jid]["estado"] = "removendo"
+            _fila_write()
         proc = RUNNING.get(jid)
         if proc and proc.poll() is None:
             P.kill_tree(proc)
+
+
+PAUSE_FILE = APP_DIR / "pausa.flag"
+
+
+def pausado():
+    return PAUSE_FILE.exists()
 
 
 class Cancelado(Exception):
@@ -553,7 +646,8 @@ def marcar_ignorado(job, reg, motivo="removido da fila"):
     """Removido pelo usuário: não volta na próxima vez que plugar o cartão."""
     with reg_lock:
         for k in job.get("keys", []):
-            reg[k] = {"ignorado": True, "motivo": motivo, "data": datetime.now().isoformat(timespec="seconds")}
+            if not (isinstance(reg.get(k), dict) and reg[k].get("saida")):  # já pronto antes: mantém
+                reg[k] = {"ignorado": True, "motivo": motivo, "data": datetime.now().isoformat(timespec="seconds")}
             INFLIGHT.discard(k)
         save_json(REGISTRY_FILE, reg)
     if job.get("cache"):
@@ -561,6 +655,16 @@ def marcar_ignorado(job, reg, motivo="removido da fila"):
     fila_del(job.get("id"))
     log(f"  removido da fila: {', '.join(p.name for p in job['parts'])}")
 INFLIGHT = set()  # arquivos já na fila/cache (evita duplicar se o cartão remontar)
+_REG = None
+
+
+def registro():
+    """Um só registro em memória para todos os cartões/pastas (salvo sempre inteiro, sob reg_lock)."""
+    global _REG
+    with reg_lock:
+        if _REG is None:
+            _REG = load_json(REGISTRY_FILE, {})
+        return _REG
 
 
 TRC_CODES = {"bt709": 1, "smpte170m": 6, "bt2020-10": 14, "smpte2084": 16, "arib-std-b67": 18}
@@ -661,15 +765,17 @@ def process_cached_job(job, cfg, event_dir: Path, reg):
         final = event_dir / (src.stem + cfg["sufixo"] + extra + f"_{datetime.now():%H%M%S}.mp4")
     shutil.move(str(rendered), str(final))
     brutos = []
-    if guardar:  # guarda os brutos em <Evento>/BRUTOS (mesmo disco: mover é instantâneo)
+    if guardar and job.get("brutos"):  # já copiados para <Evento>/BRUTOS: só limpa o cache
+        brutos = [str(b) for b in job["brutos"] if Path(b).exists()]
+    elif guardar:
         bdir = event_dir / cfg.get("pasta_brutos", "BRUTOS")
         bdir.mkdir(parents=True, exist_ok=True)
         for c in cache_files:
             if not c.exists():
                 continue
-            dst = bdir / c.name
+            dst = nome_bruto(bdir, c)
             try:
-                if dst.exists() and dst.stat().st_size == c.stat().st_size:
+                if dst.exists():
                     c.unlink()  # já estava guardado (ex.: refazer a partir da pasta BRUTOS)
                 else:
                     shutil.move(str(c), str(dst))
@@ -691,7 +797,10 @@ def event_path(cfg, nome):
     """Pasta do evento: a que foi escolhida no painel (pasta antiga) ou <pasta_destino>/<nome>."""
     ev = next((e for e in cfg.get("eventos", []) if e["nome"] == nome), None)
     if ev and ev.get("pasta"):
-        return Path(ev["pasta"])
+        pasta = Path(ev["pasta"])
+        if disco_presente(pasta):
+            return pasta
+        log(f"  AVISO: o disco de '{pasta}' não está conectado — salvando em {base_destino(cfg) / nome}")
     return base_destino(cfg) / nome
 
 
@@ -734,7 +843,7 @@ def handle_card(vol: Path, worker: Worker, refazer=False):
     pct = int(cfg.get("suavidade_pct") or 60)
     sig = ajustes_sig(cfg)
     vname = P.volume_label(vol)
-    reg = load_json(REGISTRY_FILE, {})
+    reg = registro()
     vids = scan_card(vol)
     if not vids:
         if refazer:
@@ -854,7 +963,17 @@ def handle_card(vol: Path, worker: Worker, refazer=False):
     free = shutil.disk_usage(CACHE_ROOT).free
     copy_all_first = free > total * 2 + cfg["folga_disco_gb"] * 1e9  # bruto + render
     nomes = ", ".join(sorted({n for n, _ in plan}))
-    notify(nomes, f"Copiando {len(all_jobs)} vídeo(s) ({total / 1e9:.1f} GB) para o cache…")
+    try:  # destino em outro disco (ex.: HD externo): confere o espaço lá também
+        dest = event_path(cfg, plan[0][0])
+        raiz = dest
+        while not raiz.exists() and raiz != raiz.parent:
+            raiz = raiz.parent
+        if raiz.stat().st_dev != CACHE_ROOT.stat().st_dev and shutil.disk_usage(raiz).free < total * 2:
+            notify("Pouco espaço no destino", f"{raiz} tem só {shutil.disk_usage(raiz).free / 1e9:.0f} GB livres "
+                   f"para {total / 1e9:.0f} GB de vídeo (+ estabilizados).", sound="Basso")
+    except Exception:
+        pass
+    notify(nomes, f"Copiando {len(all_jobs)} vídeo(s) ({total / 1e9:.1f} GB)…")
     worker.hold()
     try:
         _copy_and_queue(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes)
@@ -863,6 +982,26 @@ def handle_card(vol: Path, worker: Worker, refazer=False):
 
 
 def _copy_and_queue(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes):
+    enviados = set()
+    try:
+        _copiar(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes, enviados)
+    except Exception as e:
+        log(f"ERRO na cópia do cartão: {e}\n{traceback.format_exc()}")
+        notify("Erro na cópia", str(e), sound="Basso")
+    finally:  # o que não foi para o render sai da fila (e pode ser copiado de novo)
+        for job in all_jobs:
+            if job.get("id") in enviados:
+                continue
+            with reg_lock:
+                for k in job.get("keys") or [file_key(p) for p in job["parts"]]:
+                    INFLIGHT.discard(k)
+            if job.get("cache"):
+                shutil.rmtree(job["cache"][0].parent, ignore_errors=True)
+            if job.get("id"):
+                fila_del(job["id"])
+
+
+def _copiar(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes, enviados):
 
     n = 0
     k0 = 0
@@ -886,11 +1025,37 @@ def _copy_and_queue(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes):
             jobdir = CACHE_ROOT / f"{datetime.now():%Y%m%d_%H%M%S}_{n:03d}_{job['parts'][0].stem}"
             jobdir.mkdir(parents=True, exist_ok=True)
             job["cache"] = []
+            guardar = bool(cfg.get("guardar_brutos", True)) and not job.get("sem_guardar")
+            job["brutos"] = []
             try:
                 for p in job["parts"]:
+                    if job["id"] in CANCEL:
+                        raise Cancelado()
                     dst = jobdir / p.name
-                    copy_verified(p, dst)
+                    if guardar:
+                        # o bruto vai direto para <Evento>/BRUTOS (aparece na hora); o cache do Gyroflow
+                        # recebe um link do mesmo arquivo (mesmo disco: instantâneo e sem ocupar espaço a mais)
+                        bdir = event_dir / cfg.get("pasta_brutos", "BRUTOS")
+                        bdir.mkdir(parents=True, exist_ok=True)
+                        bdst = nome_bruto(bdir, p)
+                        mesmo_disco = bdir.stat().st_dev == jobdir.stat().st_dev
+                        if mesmo_disco:
+                            if not bdst.exists():
+                                copy_verified(p, bdst)
+                            copy_verified(bdst, dst)  # link instantâneo
+                        else:  # HD externo: lê o cartão uma vez só (cartão -> cache -> HD)
+                            copy_verified(p, dst)
+                            if not bdst.exists():
+                                copy_verified(dst, bdst)
+                        job["brutos"].append(bdst)
+                    else:
+                        copy_verified(p, dst)
                     job["cache"].append(dst)
+            except Cancelado:
+                shutil.rmtree(jobdir, ignore_errors=True)
+                job["cache"] = []
+                marcar_ignorado(job, reg)
+                continue
             except Exception as e:
                 log(f"ERRO copiando {job['parts'][0].name}: {e}")
                 notify("Erro na cópia", f"{job['parts'][0].name}: {e}", sound="Basso")
@@ -905,14 +1070,18 @@ def _copy_and_queue(plan, all_jobs, cfg, reg, worker, copy_all_first, nomes):
                 P.write_status("copiando", f"{n}/{len(all_jobs)} · {job['parts'][0].name}", evento=event)
             fila_set(job["id"], estado="na fila")
             if copy_all_first:
+                enviados.add(job["id"])
                 worker.submit(job, cfg, event_dir, reg)
             else:
                 try:  # pouco espaço: processa um por vez
                     process_cached_job(job, cfg, event_dir, reg)
-                    worker.did_any = True
+                    with worker.lock:
+                        worker.did_any = True
                 except Cancelado:
                     marcar_ignorado(job, reg)
                 except Exception as e:
+                    with worker.lock:
+                        worker.errors += 1
                     log(f"ERRO: {e}")
                     notify("Erro ao estabilizar", f"{job['parts'][0].name}: {e}", sound="Basso")
                     shutil.rmtree(jobdir, ignore_errors=True)
@@ -941,11 +1110,15 @@ def main():
         notify("Gyroflow não encontrado", "Instale o Gyroflow (gyroflow.xyz) e abra o Gyroflow Auto de novo.", sound="Basso")
         P.write_status("erro", "Gyroflow não encontrado")
         return
+    # começa sempre sem pausa e sem pedidos velhos de remoção
+    PAUSE_FILE.unlink(missing_ok=True)
+    REMOVER_FILE.unlink(missing_ok=True)
+    _fila_write()
     # limpa cache de execuções interrompidas
     if CACHE_ROOT.exists():
         for d in CACHE_ROOT.iterdir():
             shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
-    log(f"=== Gyroflow Auto iniciado ({sys.platform}) — Gyroflow: {GYROFLOW} ===")
+    log(f"=== Gyroflow Auto iniciado ({sys.platform}) — Gyroflow {P.gyroflow_versao(GYROFLOW) or ''}: {GYROFLOW} ===")
     # padrão do Gyroflow com lente fixa = todas as câmeras usam essa lente (estabilização ruim)
     try:
         pre = P.gyro_default_preset()
@@ -962,6 +1135,15 @@ def main():
     notify("Ligado", "Esperando cartão de memória…")
     worker = Worker()
     busy = set()
+
+    def acordado():
+        """Enquanto copia ou estabiliza, não deixa o computador dormir (renova a cada 60 s)."""
+        while True:
+            if worker.active > 0 or RUNNING or busy:
+                P.manter_acordado(90)
+            time.sleep(60)
+
+    threading.Thread(target=acordado, daemon=True).start()
 
     def process(key, vol, refazer=False):
         try:
@@ -983,20 +1165,27 @@ def main():
     for k, v in sorted(seen.items()):
         start(k, v)
 
-    while True:
-        time.sleep(3)
+    estado = {"seen": seen}
+
+    def passo():
+        seen = estado["seen"]
         now = P.mounted_volumes()
         for k in sorted(set(now) - set(seen)):
             time.sleep(2)  # dá tempo de montar
             start(k, now[k])
-        seen = now
+        estado["seen"] = seen = now
         ler_remocoes()
         if REDO_FLAG.exists():  # pedido do app: refazer o cartão plugado (ou uma pasta) com os ajustes atuais
+            meu = APP_DIR / f"refazer.{os.getpid()}.lendo"
             try:
-                pedido = json.loads(REDO_FLAG.read_text(encoding="utf-8") or "{}")
+                os.replace(REDO_FLAG, meu)
+                pedido = json.loads(meu.read_text(encoding="utf-8") or "{}")
             except Exception:
                 pedido = {}
-            REDO_FLAG.unlink(missing_ok=True)
+            try:
+                meu.unlink(missing_ok=True)
+            except Exception:
+                pass
             pasta = Path(pedido["pasta"]) if isinstance(pedido, dict) and pedido.get("pasta") else None
             if pasta:
                 if not pasta.is_dir():
@@ -1006,7 +1195,7 @@ def main():
                     if k not in busy:
                         busy.add(k)
                         threading.Thread(target=process, args=(k, pasta, "pasta"), daemon=True).start()
-                continue
+                return
             cards = {k: v for k, v in now.items() if (v / "DCIM").is_dir()}
             if not cards:
                 notify("Refazer", "Plugue o cartão primeiro e peça de novo.", sound="Basso")
@@ -1014,9 +1203,23 @@ def main():
                 if not start(k, v, refazer=True):
                     notify("Refazer", "Esse cartão ainda está sendo copiado — peça de novo quando a cópia terminar.")
 
+    while True:
+        time.sleep(3)
+        try:
+            passo()
+        except Exception as e:  # nunca deixa o motor cair por um erro pontual
+            log(f"ERRO no laço principal: {e}\n{traceback.format_exc()}")
+            time.sleep(5)
+
 
 if __name__ == "__main__":
     def bye(*_):
+        for proc in list(RUNNING.values()):
+            try:
+                P.suspend(proc, False)  # se estava pausado, solta antes de matar
+                P.kill_tree(proc)
+            except Exception:
+                pass
         try:
             if PID_FILE.read_text().strip() == str(os.getpid()):
                 PID_FILE.unlink()

@@ -84,20 +84,64 @@ def saida_dir():
 
 
 def gyroflow_candidates():
+    """Todos os lugares onde o Gyroflow costuma estar: App Store, download do site/GitHub (.dmg ou .zip),
+    instalador do Windows, versão portátil e Microsoft Store."""
+    c = []
     if IS_MAC:
-        return [Path("/Applications/Gyroflow.app/Contents/MacOS/gyroflow"),
-                HOME / "Applications/Gyroflow.app/Contents/MacOS/gyroflow"]
-    if IS_WIN:
-        pf = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-              str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs")]
-        c = []
-        for base in pf:
-            c += [Path(base, "Gyroflow", "Gyroflow.exe"), Path(base, "Gyroflow", "gyroflow.exe")]
+        for base in (Path("/Applications"), HOME / "Applications", HOME / "Downloads", HOME / "Desktop"):
+            c.append(base / "Gyroflow.app")
             try:
-                c += sorted(Path(base).glob("Gyroflow*/[Gg]yroflow.exe"))
+                c += sorted(base.glob("Gyroflow*.app"), reverse=True)  # ex.: "Gyroflow 1.6.0.app"
+                c += sorted(base.glob("Gyroflow*/Gyroflow*.app"), reverse=True)  # .zip descompactado
             except Exception:
                 pass
-        c.append(Path(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps", "gyroflow.exe"))
+        try:  # Spotlight: acha o app em qualquer pasta (App Store ou baixado)
+            r = subprocess.run(["mdfind", "kMDItemCFBundleIdentifier == 'xyz.gyroflow*'"],
+                               capture_output=True, text=True, timeout=10)
+            c += [Path(x) for x in r.stdout.splitlines() if x.endswith(".app")]
+        except Exception:
+            pass
+        return [a / "Contents/MacOS/gyroflow" for a in c]
+    if IS_WIN:
+        bases = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                 str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs"), str(HOME / "Downloads"), str(HOME / "Desktop"),
+                 "C:\\"]
+        for base in bases:
+            c += [Path(base, "Gyroflow", "Gyroflow.exe"), Path(base, "Gyroflow", "gyroflow.exe")]
+            try:
+                c += sorted(Path(base).glob("[Gg]yroflow*/[Gg]yroflow.exe"), reverse=True)
+                c += sorted(Path(base).glob("[Gg]yroflow*/[Gg]yroflow*/[Gg]yroflow.exe"), reverse=True)
+            except Exception:
+                pass
+        # instalado pelo instalador: o Windows guarda onde foi instalado
+        try:
+            import winreg
+            for raiz in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for sub in (r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+                    try:
+                        k = winreg.OpenKey(raiz, sub)
+                    except OSError:
+                        continue
+                    for i in range(winreg.QueryInfoKey(k)[0]):
+                        try:
+                            sk = winreg.OpenKey(k, winreg.EnumKey(k, i))
+                            nome = str(winreg.QueryValueEx(sk, "DisplayName")[0])
+                            if "gyroflow" in nome.lower():
+                                loc = winreg.QueryValueEx(sk, "InstallLocation")[0]
+                                if loc:
+                                    c.append(Path(loc, "Gyroflow.exe"))
+                        except OSError:
+                            pass
+        except Exception:
+            pass
+        # Microsoft Store: atalho de execução em WindowsApps
+        wa = Path(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
+        c += [wa / "gyroflow.exe", wa / "Gyroflow.exe"]
+        try:
+            c += sorted(wa.glob("*[Gg]yroflow*/[Gg]yroflow.exe"))
+        except Exception:
+            pass
         return c
     return []
 
@@ -107,10 +151,24 @@ def find_gyroflow(cfg):
     if p and Path(p).exists():
         return p
     for c in gyroflow_candidates():
-        if c.exists():
-            return str(c)
-    w = shutil.which("gyroflow")
-    return w
+        try:
+            if c.exists() and (IS_WIN or os.access(c, os.X_OK)):
+                return str(c)
+        except OSError:
+            pass
+    return shutil.which("gyroflow") or shutil.which("Gyroflow")
+
+
+def gyroflow_versao(exe):
+    """Versão do Gyroflow (só para o log); None se não der para saber."""
+    try:
+        if IS_MAC:
+            import plistlib
+            info = Path(exe).parents[1] / "Info.plist"
+            return plistlib.loads(info.read_bytes()).get("CFBundleShortVersionString")
+        return None  # no Windows rodar o .exe sem vídeo pode abrir a janela do Gyroflow
+    except Exception:
+        return None
 
 
 def gyro_default_preset():
@@ -237,6 +295,43 @@ def kill_tree(proc):
         proc.kill()
 
 
+def suspend(proc, pausar=True):
+    """Congela (pausar=True) ou continua o processo do render, sem perder o progresso."""
+    try:
+        if IS_WIN:
+            import ctypes
+            k32, nt = ctypes.windll.kernel32, ctypes.windll.ntdll
+            k32.OpenProcess.restype = ctypes.c_void_p
+            k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            nt.NtSuspendProcess.argtypes = [ctypes.c_void_p]
+            nt.NtResumeProcess.argtypes = [ctypes.c_void_p]
+            h = k32.OpenProcess(0x0800, False, proc.pid)  # PROCESS_SUSPEND_RESUME
+            if h:
+                (nt.NtSuspendProcess if pausar else nt.NtResumeProcess)(h)
+                k32.CloseHandle(h)
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGSTOP if pausar else signal.SIGCONT)
+        return True
+    except Exception:
+        return False
+
+
+def manter_acordado(segundos=90):
+    """Impede o computador de dormir pelos próximos ~segundos (chame de novo enquanto houver trabalho).
+    Mac: caffeinate. Windows: zera o contador de inatividade (SetThreadExecutionState)."""
+    try:
+        if IS_MAC:
+            subprocess.Popen(["caffeinate", "-i", "-m", "-s", "-t", str(int(segundos))],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif IS_WIN:
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(0x00000001)  # ES_SYSTEM_REQUIRED
+    except Exception:
+        pass
+
+
 def popen_group_kwargs():
     return {} if IS_WIN else {"start_new_session": True}
 
@@ -270,6 +365,8 @@ def pid_alive(pid):
     if IS_WIN:
         import ctypes
         k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
         h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
             return False
@@ -299,7 +396,8 @@ def write_status(estado, detalhe="", **extra):
     try:
         d = {"estado": estado, "detalhe": detalhe, "pid": os.getpid(), "t": time.time()}
         d.update(extra)
-        tmp = APP_DIR / f"status.{os.getpid()}.tmp"
+        import threading
+        tmp = APP_DIR / f"status.{os.getpid()}.{threading.get_ident()}.tmp"
         tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, APP_DIR / "status.json")
     except Exception:

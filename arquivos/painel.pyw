@@ -4,7 +4,7 @@ Painel aberto = ligado. Liga o motor (gyroflow_auto.py) por baixo e mostra tudo 
 Mac: fechar a janela só esconde (fica no Dock); ⌘Q ou "Desligar" desliga.
 Windows: fechar a janela desliga.
 """
-import json, os, re, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, threading, time
 import tkinter as tk
 from tkinter import filedialog
 from pathlib import Path
@@ -15,13 +15,25 @@ import plataforma as P
 import visual as V
 from visual import BG, SURF, SURF2, LINE, TEXT, MUTED, DIM, ACC1, ACC2, OK, WARN, ERR, BLUE
 
-VERSAO = "2.0"
+try:
+    VERSAO = (AQUI / "versao.txt").read_text(encoding="utf-8").strip() or "2.0"
+except Exception:
+    VERSAO = "2.0"
+REPO = "yuriparonetto-cyber/gyroflow-auto"
 PY = sys.executable
 if PY.lower().endswith("pythonw.exe"):
     PY = PY[:-11] + "python.exe"  # motor e cor rodam sem janela, mas com saída
 CONFIG = P.APP_DIR / "config.json"
 REGISTRY = P.APP_DIR / "estabilizados.json"
 ERR_LOG = P.LOG_FILE.with_suffix(".err")
+_ERR_FH = {"f": None}
+
+
+def err_log():
+    """Um só arquivo aberto para o stderr do motor e da cor (não vaza um por processo)."""
+    if _ERR_FH["f"] is None or _ERR_FH["f"].closed:
+        _ERR_FH["f"] = open(ERR_LOG, "a")
+    return _ERR_FH["f"]
 SEM_MOTOR = bool(os.environ.get("GFA_NO_ENGINE"))  # só para testes do visual
 motor = None
 pergunta_atual = {"id": None}
@@ -71,6 +83,47 @@ def total_estabilizados():
         return 0
 
 
+def projeto_atual():
+    """(nome, pasta) do projeto em uso: o fixado em "Próximos cartões" ou o último evento."""
+    fixo = cfg_get("evento_fixo")
+    if isinstance(fixo, dict) and fixo.get("nome"):
+        return fixo["nome"], Path(fixo.get("pasta") or pasta_do_evento(fixo["nome"]))
+    nome = cfg_get("ultimo_evento")
+    return (nome, pasta_do_evento(nome)) if nome else (None, None)
+
+
+def contar_estabilizados():
+    """(vídeos do projeto atual desde o último "Limpar", total geral, nome do projeto)."""
+    try:
+        reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    except Exception:
+        reg = {}
+    nome, pasta = projeto_atual()
+    desde = (cfg_get("contador_zerado") or {}).get(nome or "", "")
+    total, proj = set(), set()
+    for v in reg.values():
+        if not isinstance(v, dict) or not v.get("saida"):
+            continue
+        total.add(v["saida"])
+        if pasta and Path(v["saida"]).parent == pasta and str(v.get("data", "")) >= desde:
+            proj.add(v["saida"])
+    return len(proj), len(total), nome
+
+
+def limpar_contador():
+    nome, _ = projeto_atual()
+    if not nome:
+        return
+    if not confirmar("Limpar o contador?", f"Zera a contagem de {nome}.\n\nNão apaga nenhum vídeo e não muda o que "
+                     "já foi estabilizado — é só o número do painel.", "Limpar"):
+        return
+    z = dict(cfg_get("contador_zerado") or {})
+    z[nome] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    cfg_set("contador_zerado", z)
+    atualizar()
+    toast("Contador zerado")
+
+
 def ligar_motor():
     global motor
     if SEM_MOTOR or motor_vivo():
@@ -78,7 +131,7 @@ def ligar_motor():
     if motor is not None and motor.poll() is None:
         return
     motor = subprocess.Popen([PY, "-u", str(AQUI / "gyroflow_auto.py")], cwd=str(AQUI),
-                             stdout=subprocess.DEVNULL, stderr=open(ERR_LOG, "a"),
+                             stdout=subprocess.DEVNULL, stderr=err_log(),
                              **({} if P.IS_WIN else {"start_new_session": True}))
 
 
@@ -98,7 +151,9 @@ def matar_motor():
             except Exception:
                 pass
     if not P.IS_WIN:
-        subprocess.run(["pkill", "-f", "MacOS/gyroflow .*GyroflowAuto_cache"], capture_output=True)
+        # solta (se estava pausado) e mata qualquer render que sobrou
+        subprocess.run(["pkill", "-CONT", "-f", "MacOS/gyroflow .*GyroflowAuto_cache"], capture_output=True)
+        subprocess.run(["pkill", "-9", "-f", "MacOS/gyroflow .*GyroflowAuto_cache"], capture_output=True)
     P.write_status("desligado")
 
 
@@ -224,6 +279,12 @@ linha.bind("<Configure>", lambda e: (linha.delete("all"), V.hgrad(linha, 0, 0, e
 # ---- AGORA ----
 hero = V.Card(wrap, pad=24, radius=22)
 hero.pack(fill="x")
+# ---- aviso de versão nova (só aparece quando tem atualização no GitHub) ----
+upd = tk.Frame(wrap, bg=SURF2, highlightthickness=1, highlightbackground=ACC1)
+upd_in = tk.Frame(upd, bg=SURF2)
+upd_in.pack(fill="x", padx=18, pady=12)
+lbl_upd = V.label(upd_in, "", 13, TEXT, "bold", bg=SURF2)
+lbl_upd.pack(side="left")
 hb = hero.body
 hrow = tk.Frame(hb, bg=SURF)
 hrow.pack(fill="x")
@@ -243,6 +304,8 @@ lbl_pct = V.label(prow, "", 15, TEXT, "bold")
 lbl_pct.pack(side="left")
 lbl_eta = V.label(prow, "", 12, MUTED)
 lbl_eta.pack(side="right")
+ctrl_box = tk.Frame(hb, bg=SURF)  # aparece só enquanto tem trabalho rodando
+gyro_box = tk.Frame(hb, bg=SURF)  # aparece só se não achou o Gyroflow
 
 # ---- COR (só aparece enquanto está aplicando cor) ----
 cor_card = V.Card(wrap, pad=20, radius=20)
@@ -341,7 +404,15 @@ c_n.grid(row=0, column=1, sticky="nsew", padx=8)
 V.caps(c_n.body, "Estabilizados").pack(anchor="w")
 lbl_n = V.label(c_n.body, "0", 30, TEXT, "bold")
 lbl_n.pack(anchor="w", pady=(4, 0))
-V.label(c_n.body, "vídeos no total", 12, MUTED).pack(anchor="w")
+lbl_n_proj = V.label(c_n.body, "neste projeto", 12, MUTED, wraplength=230)
+lbl_n_proj.pack(anchor="w")
+n_row = tk.Frame(c_n.body, bg=SURF)
+n_row.pack(anchor="w", pady=(12, 0))
+lbl_n_tot = V.label(n_row, "", 12, DIM)
+lbl_n_tot.pack(side="left")
+lnk_limpar = V.label(n_row, "Limpar", 12, WARN, cursor="hand2")
+lnk_limpar.pack(side="left", padx=(12, 0))
+lnk_limpar.bind("<Button-1>", lambda e: limpar_contador())
 
 c_s = V.Card(grid, pad=20)
 c_s.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
@@ -485,13 +556,19 @@ def refazer_pasta():
 
 
 def ler_fila():
+    """Itens da fila do motor (ignora restos sem nome)."""
     try:
-        return json.loads((P.APP_DIR / "fila.json").read_text(encoding="utf-8")) if motor_vivo() else []
+        itens = json.loads((P.APP_DIR / "fila.json").read_text(encoding="utf-8")) if motor_vivo() else []
     except Exception:
         return []
+    return [i for i in itens if i.get("nome")]
+
+
+REMOVENDO = set()  # pedidos já feitos (mostra "removendo" na hora, sem esperar o motor)
 
 
 def pedir_remocao(jid):
+    REMOVENDO.add(jid)
     f = P.APP_DIR / "remover.json"
     try:
         ids = json.loads(f.read_text(encoding="utf-8"))
@@ -504,32 +581,136 @@ def pedir_remocao(jid):
     os.replace(tmp, f)
 
 
+PAUSA = P.APP_DIR / "pausa.flag"
+
+
+def esta_pausado():
+    return PAUSA.exists()
+
+
+def alternar_pausa():
+    if esta_pausado():
+        PAUSA.unlink(missing_ok=True)
+        toast("Retomando…")
+    else:
+        PAUSA.write_text("1", encoding="utf-8")
+        toast("Pausado — o render congela e continua de onde parou quando retomar")
+    atualizar_controles()
+
+
+def cancelar_tudo():
+    itens = ler_fila()
+    if not itens:
+        toast("Nada na fila")
+        return
+    if not confirmar("Cancelar tudo?",
+                     f"Para o que está estabilizando e tira os {len(itens)} vídeo(s) da fila.\n\n"
+                     "Eles não voltam ao plugar o cartão de novo (dá para refazer depois com \"Estabilizar pasta…\").",
+                     "Cancelar tudo", "Voltar", perigo=True):
+        return
+    for it in itens:
+        REMOVENDO.add(it["id"])
+    pedir_remocao("*")
+    PAUSA.unlink(missing_ok=True)
+    toast("Cancelando a fila…")
+    atualizar_controles()
+
+
+CONTROLES = []  # pares (botão pausar, botão cancelar) do painel e da janela da fila
+
+
+def atualizar_controles():
+    for bp, _bc in list(CONTROLES):
+        try:
+            bp.set_text("▶  Retomar" if esta_pausado() else "❚❚  Pausar")
+        except Exception:
+            CONTROLES.remove((bp, _bc))
+
+
+def criar_controles(pai, bg):
+    bp = V.Button(pai, "❚❚  Pausar", alternar_pausa, "ghost", size=12, height=32, padx=14, bg=bg, width=118)
+    bc = V.Button(pai, "Cancelar tudo", cancelar_tudo, "danger", size=12, height=32, padx=14, bg=bg)
+    CONTROLES.append((bp, bc))
+    atualizar_controles()
+    return bp, bc
+
+
 COR_ESTADO = {"estabilizando": BLUE, "juntando": ACC2, "copiando": ACC2, "na fila": MUTED,
-              "aguardando cópia": DIM, "removendo": ERR}
+              "aguardando cópia": DIM, "removendo": ERR, "pausado": WARN}
 janela_fila = {"top": None}
 
 
 def abrir_fila():
     if janela_fila["top"] is not None and janela_fila["top"].winfo_exists():
+        janela_fila["top"].deiconify()
         janela_fila["top"].lift()
         return
     top = tk.Toplevel(root, bg=BG)
     janela_fila["top"] = top
     top.title("Fila")
     top.transient(root)
-    top.minsize(560, 300)
-    card = V.Card(top, pad=22, radius=20, width=600, stretch=True, height=420)
+    top.minsize(560, 360)
+    card = V.Card(top, pad=22, radius=20, width=600, stretch=True, height=460)
     card.pack(fill="both", expand=True, padx=14, pady=14)
     b = card.body
     cab = tk.Frame(b, bg=SURF)
     cab.pack(fill="x")
     V.label(cab, "Fila", 19, TEXT, "bold").pack(side="left")
     lbl_qtd = V.label(cab, "", 12, MUTED)
-    lbl_qtd.pack(side="right")
-    V.label(b, "Remover tira o vídeo da fila (e para o render, se for o atual). Ele não volta ao plugar o cartão de novo.",
-            11, DIM, wraplength=540).pack(anchor="w", pady=(4, 12))
-    lista = tk.Frame(b, bg=SURF)
-    lista.pack(fill="both", expand=True)
+    lbl_qtd.pack(side="left", padx=(12, 0), pady=(6, 0))
+    bp, bc = criar_controles(cab, SURF)
+    bc.pack(side="right")
+    bp.pack(side="right", padx=(0, 8))
+    V.label(b, "Remover tira o vídeo da fila (e para o render, se for o atual). Ele não volta ao plugar o cartão de novo. "
+               "Pausar congela o render e continua de onde parou.", 11, DIM, wraplength=540
+            ).pack(anchor="w", pady=(6, 12))
+
+    # lista com rolagem
+    area = tk.Frame(b, bg=SURF)
+    area.pack(fill="both", expand=True)
+    cv = tk.Canvas(area, bg=SURF, highlightthickness=0, bd=0)
+    sb = tk.Scrollbar(area, orient="vertical", command=cv.yview)
+    cv.configure(yscrollcommand=sb.set)
+    cv.pack(side="left", fill="both", expand=True)
+    lista = tk.Frame(cv, bg=SURF)
+    win = cv.create_window(0, 0, window=lista, anchor="nw")
+
+    def ajusta(_=None):
+        cv.configure(scrollregion=cv.bbox("all"))
+        precisa = lista.winfo_reqheight() > cv.winfo_height() > 1
+        if precisa and not sb.winfo_ismapped():
+            sb.pack(side="right", fill="y")
+        elif not precisa and sb.winfo_ismapped():
+            sb.pack_forget()
+            cv.yview_moveto(0)
+
+    lista.bind("<Configure>", ajusta)
+    cv.bind("<Configure>", lambda e: (cv.itemconfigure(win, width=e.width), ajusta()))
+
+    def roda(e):
+        if lista.winfo_reqheight() <= cv.winfo_height():
+            return
+        if e.num == 4:
+            d = -1
+        elif e.num == 5:
+            d = 1
+        else:
+            d = -1 if e.delta > 0 else 1
+            if not P.IS_MAC:
+                d *= max(1, abs(e.delta) // 120)
+        cv.yview_scroll(d, "units")
+
+    def roda_aqui(e):
+        w = top.winfo_containing(e.x_root, e.y_root)
+        if w is not None and str(w).startswith(str(area)):
+            roda(e)
+
+    for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        top.bind_all(ev, roda_aqui)
+
+    def desliga_roda(_):
+        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            top.unbind_all(ev)
     estado = {"sig": None}
 
     def remover(item):
@@ -538,12 +719,18 @@ def abrir_fila():
                 "Parar e remover", "Continuar", perigo=True):
             return
         pedir_remocao(item["id"])
-        toast(f"Removendo {item.get('nome')}…")
+        estado["sig"] = None  # redesenha já, com "removendo"
+        redesenha(agendar=False)
 
-    def redesenha():
+    def redesenha(agendar=True):
         if not top.winfo_exists():
             return
         itens = ler_fila()
+        vivos = {i["id"] for i in itens}
+        REMOVENDO.intersection_update(vivos)
+        for i in itens:
+            if i["id"] in REMOVENDO:
+                i["estado"] = "removendo"
         sig = json.dumps([(i["id"], i.get("estado")) for i in itens])
         if sig != estado["sig"]:
             estado["sig"] = sig
@@ -554,9 +741,12 @@ def abrir_fila():
                 V.label(lista, "Nada na fila agora.", 14, MUTED).pack(anchor="w", pady=20)
             for it in itens:
                 row = tk.Frame(lista, bg=SURF2, highlightthickness=1, highlightbackground=LINE)
-                row.pack(fill="x", pady=4)
+                row.pack(fill="x", pady=4, padx=(0, 4))
                 inner = tk.Frame(row, bg=SURF2)
                 inner.pack(fill="x", padx=14, pady=10)
+                if it.get("estado") != "removendo":
+                    V.Button(inner, "Remover", lambda i=it: remover(i), "danger", size=11, height=30, padx=14,
+                             bg=SURF2).pack(side="right")
                 esq = tk.Frame(inner, bg=SURF2)
                 esq.pack(side="left", fill="x", expand=True)
                 V.label(esq, it.get("nome", ""), 13, TEXT, "bold", bg=SURF2).pack(anchor="w")
@@ -564,16 +754,22 @@ def abrir_fila():
                 sub = tk.Frame(esq, bg=SURF2)
                 sub.pack(anchor="w")
                 V.label(sub, "● " + (it.get("estado") or ""), 11, cor, bg=SURF2).pack(side="left")
-                V.label(sub, f"   {it.get('evento', '')}  ·  {it.get('gb', '')} GB", 11, MUTED, bg=SURF2).pack(side="left")
-                if it.get("estado") != "removendo":
-                    V.Button(inner, "Remover", lambda i=it: remover(i), "danger", size=11, height=30, padx=14,
-                             bg=SURF2).pack(side="right")
-        top.after(1000, redesenha)
+                info = "  ·  ".join(x for x in [it.get("evento", ""), f"{it['gb']} GB" if it.get("gb") else ""] if x)
+                V.label(sub, f"   {info}", 11, MUTED, bg=SURF2).pack(side="left")
+            top.after_idle(ajusta)
+        atualizar_controles()
+        if agendar:
+            top.after(1000, redesenha)
 
+    def fechar():
+        desliga_roda(None)
+        top.destroy()
+
+    top.protocol("WM_DELETE_WINDOW", fechar)
     redesenha()
     top.update_idletasks()
     x = root.winfo_rootx() + (root.winfo_width() - 640) // 2
-    top.geometry(f"640x480+{max(0, x)}+{root.winfo_rooty() + 80}")
+    top.geometry(f"640x520+{max(0, x)}+{root.winfo_rooty() + 80}")
 
 
 def aplicar_cor():
@@ -581,7 +777,7 @@ def aplicar_cor():
                                     initialdir=str(cfg_get("pasta_destino", P.saida_dir())))
     if pasta:
         subprocess.Popen([PY, "-u", str(AQUI / "cor.py"), pasta], cwd=str(AQUI),
-                         stdout=subprocess.DEVNULL, stderr=open(ERR_LOG, "a"))
+                         stdout=subprocess.DEVNULL, stderr=err_log())
         toast("Aplicando cor em segundo plano…")
 
 
@@ -715,6 +911,178 @@ def voltar_automatico():
     toast("Destino automático: pela data das gravações")
 
 
+# ---------- atualização pelo próprio app (GitHub) ----------
+NOVA = {"v": None, "baixando": False}
+
+
+def _v(t):
+    return tuple(int(x) for x in re.findall(r"\d+", t or "0")) or (0,)
+
+
+def _baixar(url, destino, tempo=600):
+    """curl existe no Mac e no Windows 10+; se faltar, usa o urllib."""
+    try:
+        r = subprocess.run(["curl", "-fsSL", "--max-time", str(tempo), "-o", str(destino), url],
+                           capture_output=True, **({"creationflags": 0x08000000} if P.IS_WIN else {}))
+        if r.returncode == 0 and Path(destino).exists():
+            return True
+    except Exception:
+        pass
+    try:
+        import urllib.request
+        with urllib.request.urlopen(url, timeout=tempo) as resp, open(destino, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        return True
+    except Exception:
+        return False
+
+
+def checar_atualizacao():
+    """Roda em segundo plano: olha a versão publicada no GitHub."""
+    def tarefa():
+        tmp = P.APP_DIR / "versao_nova.txt"
+        if _baixar(f"https://raw.githubusercontent.com/{REPO}/main/arquivos/versao.txt", tmp, 20):
+            try:
+                v = tmp.read_text(encoding="utf-8").strip()
+                if _v(v) > _v(VERSAO):
+                    NOVA["v"] = v
+            except Exception:
+                pass
+            tmp.unlink(missing_ok=True)
+        root.after(0, mostrar_atualizacao)
+    threading.Thread(target=tarefa, daemon=True).start()
+    root.after(6 * 3600 * 1000, checar_atualizacao)  # confere de novo a cada 6 h
+
+
+def mostrar_atualizacao():
+    if NOVA["v"] and not upd.winfo_ismapped():
+        lbl_upd.config(text=f"Nova versão {NOVA['v']} disponível   ·   você está na {VERSAO}")
+        upd.pack(fill="x", pady=(0, 12), before=hero)
+
+
+def ocupado():
+    st = status()
+    return st.get("estado") in ("renderizando", "copiando", "pausado") or bool(ler_fila())
+
+
+def atualizar_app():
+    if NOVA["baixando"]:
+        return
+    if NOVA.get("pendente"):
+        if ocupado():
+            toast("Espera a fila terminar")
+        else:
+            fim_atualizacao(None)
+        return
+    if ocupado():
+        confirmar("Espera a fila terminar", "Ele está copiando ou estabilizando agora.\n\n"
+                  "Atualize quando a fila estiver vazia (ou use Cancelar tudo).", "Ok", "Fechar")
+        return
+    if not confirmar(f"Atualizar para a versão {NOVA['v']}?",
+                     "Baixa a versão nova do GitHub e reabre o painel.\n\n"
+                     "Seus ajustes, eventos, pasta de destino e a lista do que já foi estabilizado continuam iguais.",
+                     "Atualizar"):
+        return
+    NOVA["baixando"] = True
+    btn_upd.set_text("Baixando…")
+
+    def tarefa():
+        import zipfile
+        erro = None
+        pasta = P.APP_DIR / "atualizacao"
+        shutil.rmtree(pasta, ignore_errors=True)
+        pasta.mkdir(parents=True, exist_ok=True)
+        z = pasta / "pacote.zip"
+        try:
+            if not _baixar(f"https://github.com/{REPO}/releases/latest/download/GyroflowAuto_by_Paroneto.zip", z):
+                raise RuntimeError("não consegui baixar (sem internet?)")
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(pasta)
+            src = next((p for p in pasta.rglob("arquivos") if (p / "painel.pyw").exists()), None)
+            if not src:
+                raise RuntimeError("pacote baixado está incompleto")
+            for nome in ("gyroflow_auto.py", "painel.pyw", "plataforma.py", "visual.py"):
+                if not (src / nome).exists():
+                    raise RuntimeError(f"pacote baixado está incompleto ({nome})")
+            novos = [f for f in src.iterdir() if f.suffix in (".py", ".pyw", ".txt", ".png", ".icns", ".ico")]
+            for f in novos:
+                if f.suffix in (".py", ".pyw"):
+                    compile(f.read_text(encoding="utf-8"), f.name, "exec")  # não instala arquivo quebrado
+            # guarda os atuais; se algo falhar no meio, volta tudo como estava
+            bak = pasta / "antigos"
+            bak.mkdir()
+            for f in novos:
+                if (AQUI / f.name).exists():
+                    shutil.copy2(AQUI / f.name, bak / f.name)
+            try:
+                for f in novos:
+                    shutil.copy2(f, AQUI / f.name)
+                if (src / "luts").is_dir():
+                    (AQUI / "luts").mkdir(exist_ok=True)
+                    for f in (src / "luts").glob("*.cube"):
+                        shutil.copy2(f, AQUI / "luts" / f.name)
+            except Exception:
+                for f in bak.iterdir():
+                    shutil.copy2(f, AQUI / f.name)
+                raise
+        except Exception as e:
+            erro = str(e)
+        finally:
+            shutil.rmtree(pasta, ignore_errors=True)
+        root.after(0, lambda: fim_atualizacao(erro))
+
+    threading.Thread(target=tarefa, daemon=True).start()
+
+
+def fim_atualizacao(erro):
+    NOVA["baixando"] = False
+    if not erro and ocupado():  # plugou um cartão enquanto baixava: reinicia depois
+        btn_upd.set_text("Reiniciar")
+        NOVA["pendente"] = True
+        toast("Versão nova instalada — reinicia sozinho quando a fila terminar")
+        return
+    if erro:
+        btn_upd.set_text("Atualizar")
+        confirmar("Não deu para atualizar", f"{erro}\n\nNada foi alterado. Tente de novo mais tarde.", "Ok", "Fechar")
+        return
+    matar_motor()
+    log_painel = f"atualizado {VERSAO} -> {NOVA['v']}"
+    try:
+        with open(P.LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  [painel] {log_painel}\n")
+    except Exception:
+        pass
+    # reabre o painel já na versão nova (ele religa o motor)
+    if P.IS_MAC and os.environ.get("GFA_BUNDLE"):
+        subprocess.Popen(["/bin/sh", "-c", f'sleep 2; open "{os.environ["GFA_BUNDLE"]}"'], start_new_session=True)
+    elif P.IS_WIN:
+        subprocess.Popen([PY, str(AQUI / "painel.pyw")], creationflags=0x00000008 | 0x00000200)
+    else:
+        subprocess.Popen(["/bin/sh", "-c", f'sleep 2; "{PY}" "{AQUI / "painel.pyw"}"'], start_new_session=True)
+    root.destroy()
+    os._exit(0)
+
+
+def escolher_gyroflow():
+    if P.IS_MAC:
+        f = filedialog.askopenfilename(parent=root, title="Onde está o Gyroflow?", initialdir="/Applications",
+                                       filetypes=[("Aplicativo", "*.app")])
+        exe = Path(f) / "Contents/MacOS/gyroflow" if f else None
+    else:
+        f = filedialog.askopenfilename(parent=root, title="Onde está o Gyroflow.exe?",
+                                       filetypes=[("Gyroflow", "*.exe")])
+        exe = Path(f) if f else None
+    if not exe:
+        return
+    if not exe.exists():
+        confirmar("Não é o Gyroflow", f"Não achei o Gyroflow em:\n{f}", "Ok", "Fechar")
+        return
+    cfg_set("gyroflow_path", str(exe))
+    P.write_status("iniciando")
+    ligar_motor()
+    toast("Gyroflow encontrado — ligando…")
+
+
 def ver_log():
     if P.IS_MAC:
         subprocess.Popen(["open", "-a", "Console", str(P.LOG_FILE)])
@@ -722,6 +1090,13 @@ def ver_log():
         P.open_path(P.LOG_FILE)
 
 
+V.Button(gyro_box, "Escolher Gyroflow…", escolher_gyroflow, "primary", size=12, height=32, padx=16).pack(side="left")
+V.label(gyro_box, "   Baixe em gyroflow.xyz se ainda não tiver", 12, MUTED).pack(side="left")
+btn_upd = V.Button(upd_in, "Atualizar", atualizar_app, "primary", size=12, height=32, padx=18, bg=SURF2)
+btn_upd.pack(side="right")
+h_pausa, h_cancel = criar_controles(ctrl_box, SURF)
+h_pausa.pack(side="left")
+h_cancel.pack(side="left", padx=(8, 0))
 lnk_ev.bind("<Button-1>", lambda e: abrir_evento())
 lnk_auto.bind("<Button-1>", lambda e: voltar_automatico())
 lnk_dest.bind("<Button-1>", lambda e: trocar_destino())
@@ -771,7 +1146,7 @@ def classifica(msg):
         return "aviso", "◆", m[len("[notificação]"):].strip()
     if m.startswith("OK ->"):
         return "ok", "✓", "Salvo: " + Path(m[5:].strip()).name
-    r = re.match(r"render ok \(suavidade (\d+)%\): (\S+) em (\d+)s \((\d+)s de vídeo\)", m)
+    r = re.match(r"render ok \(suavidade (\d+)%(?: · [^)]*)?\): (\S+) em (\d+)s \((\d+)s de vídeo\)", m)
     if r:
         return "ok", "✓", f"Estabilizado em {r.group(1)}%: {r.group(2)}  ·  {tempo(int(r.group(3)))}"
     r = re.match(r"cor ok: (\S+) em (\d+)s", m)
@@ -822,6 +1197,9 @@ def atualizar_log():
 
 def atualizar():
     atualizar_destino()
+    if NOVA.get("pendente") and not NOVA["baixando"] and not ocupado():
+        NOVA["pendente"] = False
+        root.after(500, lambda: fim_atualizacao(None))
     st = status()
     e = st.get("estado")
     fila = int(st.get("fila") or 0)
@@ -842,6 +1220,19 @@ def atualizar():
             partes.append(f"uniformidade {st['suavidade']}")
         lbl_eta.config(text="   ·   ".join(partes))
         lbl_fila.config(text=f"{fila} na fila" if fila > 1 else "último da fila" if fila == 1 else "")
+    elif e == "pausado":
+        pill.set("PAUSADO", WARN)
+        lbl_titulo.config(text="Pausado")
+        lbl_sub.config(text=f"{st.get('detalhe', '')}   ·   clique em Retomar para continuar")
+        pct = st.get("pct")
+        if pct:
+            prog_box.pack(fill="x")
+            prog.set(float(pct))
+            lbl_pct.config(text=f"{float(pct):.0f}%")
+            lbl_eta.config(text="congelado — continua de onde parou")
+        else:
+            prog_box.pack_forget()
+        lbl_fila.config(text=f"{fila} na fila" if fila else "")
     elif e == "copiando":
         pill.set("COPIANDO", ACC2, pulse=True)
         lbl_titulo.config(text="Copiando do cartão")
@@ -855,6 +1246,11 @@ def atualizar():
     else:
         prog_box.pack_forget()
         lbl_fila.config(text="")
+        sem_gyro = e == "erro" and "Gyroflow" in (st.get("detalhe") or "")
+        if sem_gyro and not gyro_box.winfo_ismapped():
+            gyro_box.pack(anchor="w", pady=(16, 0))
+        elif not sem_gyro and gyro_box.winfo_ismapped():
+            gyro_box.pack_forget()
         if e == "erro":
             pill.set("ERRO", ERR)
             lbl_titulo.config(text="Precisa de atenção")
@@ -880,8 +1276,21 @@ def atualizar():
         cap_ev.config(text=" ".join("ÚLTIMO EVENTO"), fg=DIM)
         lbl_ev.config(text=cfg_get("ultimo_evento") or "—")
         lnk_auto.config(text="")
-    lbl_n.config(text=str(total_estabilizados()))
+    n_proj, n_tot, n_nome = contar_estabilizados()
+    lbl_n.config(text=str(n_proj if n_nome else n_tot))
+    lbl_n_proj.config(text="vídeos neste projeto" if n_nome else "vídeos no total")
+    lbl_n_tot.config(text=f"{n_tot} no total" if n_nome else "")
+    if n_nome and not lnk_limpar.winfo_ismapped():
+        lnk_limpar.pack(side="left", padx=(12, 0))
+    elif not n_nome and lnk_limpar.winfo_ismapped():
+        lnk_limpar.pack_forget()
     nfila = len(ler_fila())
+    trabalhando = e in ("renderizando", "copiando", "pausado") or nfila > 0 or esta_pausado()
+    if trabalhando and not ctrl_box.winfo_ismapped():
+        ctrl_box.pack(anchor="w", pady=(16, 0))
+    elif not trabalhando and ctrl_box.winfo_ismapped():
+        ctrl_box.pack_forget()
+    atualizar_controles()
     btn_fila.set_text(f"Fila ({nfila})" if nfila else "Fila")
     l1, l2 = aj_resumo()
     lbl_aj1.config(text=l1)
@@ -944,6 +1353,7 @@ root.deiconify()
 atualizar()
 root.after(300, loop)
 root.after(50, anima)
+root.after(4000, checar_atualizacao)
 _demo = {"ajustes": lambda: abrir_ajustes(), "fila": lambda: abrir_fila(), "evento": lambda: novo_evento()}
 if os.environ.get("GFA_DEMO") in _demo:  # só para conferir o visual
     root.after(1200, _demo[os.environ["GFA_DEMO"]])

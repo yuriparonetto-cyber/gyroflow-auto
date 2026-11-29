@@ -33,7 +33,7 @@ fi
 
 # 3) arquivos do app (config e histórico ficam)
 mkdir -p "$APP/bin" "$APP/luts"
-cp "$SRC"/*.py "$SRC"/painel.pyw "$SRC"/icone.icns "$SRC"/icone.png "$APP/"
+cp "$SRC"/*.py "$SRC"/painel.pyw "$SRC"/versao.txt "$SRC"/icone.icns "$SRC"/icone.png "$APP/"
 rm -f "$APP/app.applescript"  # versão antiga (AppleScript) não é mais usada
 cp "$SRC"/luts/*.cube "$APP/luts/"
 echo "✅ Arquivos copiados para: $APP"

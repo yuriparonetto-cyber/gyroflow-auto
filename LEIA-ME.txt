@@ -5,7 +5,8 @@
 
 O QUE ELE FAZ
 - Você pluga o cartão da GoPro ou da DJI O4 Pro e ele:
-  1. copia os vídeos novos para um cache (nunca estabiliza direto do cartão)
+  1. copia os vídeos novos do cartão direto para <Evento>/BRUTOS (aparecem na
+     hora, antes de estabilizar) — nunca estabiliza direto do cartão
   2. junta os arquivos que a O4 corta no meio (só quando tem certeza:
      1º arquivo com ~3,76 GB + o próximo começa logo em seguida)
   3. estabiliza no Gyroflow com o SEU preset padrão do Gyroflow,
@@ -23,6 +24,9 @@ O QUE ELE FAZ
 
 ANTES DE INSTALAR
 - Tenha o GYROFLOW instalado:  https://gyroflow.xyz/download
+  Serve qualquer versão: App Store, .dmg/.zip do site ou do GitHub (Mac),
+  instalador, versão portátil ou Microsoft Store (Windows). Ele procura sozinho;
+  se não achar, o painel mostra o botão "Escolher Gyroflow…".
 - Abra o Gyroflow uma vez e deixe o seu preset padrão do jeito que gosta
   (o Gyroflow Auto usa a suavização desse preset; padrão do app = 60%).
 - Internet ligada na instalação (ela baixa Python, ffmpeg e mp4_merge
@@ -49,8 +53,21 @@ Uso no Mac:
   com os ajustes atuais
   (os novos saem como *_stabilized_60.mp4, ao lado dos antigos).
 - "Aplicar cor numa pasta…": cor sob demanda (veja COR abaixo).
-- Botão "Fila": mostra o que está copiando/esperando/estabilizando; dá para
-  remover um vídeo (ele não volta ao plugar o cartão de novo).
+- Botão "Fila": mostra o que está copiando/esperando/estabilizando (com rolagem);
+  dá para remover um vídeo (ele não volta ao plugar o cartão de novo).
+- "❚❚ Pausar" congela o render e continua de onde parou em "▶ Retomar".
+  "Cancelar tudo" para o render atual e esvazia a fila. Aparecem no painel e na Fila.
+- Card "Estabilizados": quantos vídeos tem no projeto atual (e o total). "Limpar"
+  zera só o contador — não apaga nenhum vídeo.
+- Atualização: quando sai versão nova, aparece "Nova versão disponível" no topo do
+  painel. Clique em Atualizar: ele baixa, troca os arquivos e reabre sozinho
+  (só quando a fila está vazia). Seus ajustes e eventos continuam iguais.
+- Enquanto copia ou estabiliza, o Mac (ou o PC) não entra em repouso sozinho.
+  Mas se FECHAR A TAMPA do notebook ele dorme e pausa tudo — deixe aberto
+  (pode bloquear a tela; com a tela bloqueada ele continua trabalhando).
+- Mac bloqueado: o leitor de SD embutido funciona normal. Leitor USB/cartão em
+  adaptador pode só aparecer depois de desbloquear (segurança do macOS em
+  Ajustes > Privacidade e Segurança > "Permitir que acessórios se conectem").
 - Os brutos ficam guardados em <Evento>/BRUTOS. Para refazer sem o cartão:
   "Estabilizar pasta…" e escolha essa pasta BRUTOS.
 - Fechar a janela deixa ligado no Dock. Para desligar: ⌘Q ou botão "Desligar".
@@ -71,6 +88,8 @@ Uso no Windows:
 - O mesmo painel do Mac: estado, progresso do vídeo, último evento e atividade.
 - Ajustes de estabilização (estilo Quik), "Refazer cartão plugado" e
   "Aplicar cor numa pasta…" direto no painel.
+- Fila com Pausar / Cancelar tudo, contador do projeto, "SALVA EM › Trocar" e o
+  aviso de atualização funcionam igual ao Mac.
 - Janela aberta = LIGADO (pode minimizar). Para desligar: feche a janela.
 
 ----------------------------------------------------------
