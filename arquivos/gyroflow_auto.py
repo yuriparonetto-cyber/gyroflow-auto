@@ -692,7 +692,24 @@ def event_path(cfg, nome):
     ev = next((e for e in cfg.get("eventos", []) if e["nome"] == nome), None)
     if ev and ev.get("pasta"):
         return Path(ev["pasta"])
-    return Path(cfg["pasta_destino"]) / nome
+    return base_destino(cfg) / nome
+
+
+def disco_presente(p: Path):
+    """False se a pasta está num HD externo/pen drive que não está conectado."""
+    parts = p.parts
+    if P.IS_MAC and len(parts) >= 3 and parts[1] == "Volumes":
+        return Path(*parts[:3]).exists()
+    return Path(p.anchor).exists()
+
+
+def base_destino(cfg):
+    """Pasta escolhida no painel para salvar; se o disco dela não estiver conectado, usa a padrão (e avisa no log)."""
+    base = Path(cfg.get("pasta_destino") or P.saida_dir())
+    if not disco_presente(base):
+        log(f"  AVISO: o disco de '{base}' não está conectado — salvando em {P.saida_dir()}")
+        return P.saida_dir()
+    return base
 
 
 def find_event(cfg, t_ini, t_fim):

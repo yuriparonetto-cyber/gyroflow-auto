@@ -28,7 +28,7 @@ Também no painel: **Fila** (ver e remover o que está sendo estabilizado), **No
 - Copia os vídeos novos para um cache (nunca estabiliza direto do cartão).
 - Junta os arquivos que a O4 corta no meio, só quando tem certeza.
 - Estabiliza na mesma resolução e fps da gravação, em MP4 H.265 10-bit, mantendo o Log e os metadados.
-- Salva em `Filmes/Gyroflow Auto/<Nome do Evento>/` (Windows: `Vídeos/Gyroflow Auto`), fora do iCloud/OneDrive, e lembra o que já foi feito.
+- Salva em `Filmes/Gyroflow Auto/<Nome do Evento>/` (Windows: `Vídeos/Gyroflow Auto`), fora do iCloud/OneDrive, e lembra o que já foi feito. Dá para trocar a pasta no painel ("Salva em › Trocar"), inclusive para um HD externo.
 - Só pergunta o nome do evento quando o evento é novo.
 - Ajustes no estilo do HyperSmooth do Quik: nivelamento de horizonte, uniformidade, velocidade de corte, corte estático, correção de lente e proporção de imagem. Trocou e quer refazer um cartão já feito? Opções → **Refazer o cartão plugado** (só quando você pede).
 - Cor (LUT + look FUJI CLÁSSICO 50%) **só quando você pede**.

@@ -13,6 +13,8 @@ O QUE ELE FAZ
   4. salva em  Filmes / Gyroflow Auto / <Nome do Evento> /  e apaga o cache
      (no Windows: Vídeos / Gyroflow Auto). Fica fora da Mesa e de Documentos de
      propósito: se o iCloud ou o OneDrive estiver ligado, os vídeos não sobem pra nuvem.
+     Para salvar em outro lugar (ex.: HD externo), clique em "Trocar" ao lado de
+     "SALVA EM" no painel. Se o HD não estiver plugado, ele salva na pasta padrão.
   5. lembra o que já foi feito — plugou de novo, não refaz
 - Só pergunta o nome do evento quando é um evento NOVO (pela data/hora
   das gravações) — a pergunta aparece no painel. Se ninguém responder

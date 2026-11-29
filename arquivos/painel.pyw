@@ -328,6 +328,13 @@ lnk_auto = V.label(ev_links, "", 12, WARN, cursor="hand2")
 lnk_auto.pack(side="left", padx=(12, 0))
 ev_btns = tk.Frame(c_ev.body, bg=SURF)
 ev_btns.pack(anchor="w")
+V.caps(c_ev.body, "Salva em").pack(anchor="w", pady=(14, 0))
+dest_row = tk.Frame(c_ev.body, bg=SURF)
+dest_row.pack(anchor="w", pady=(4, 0))
+lbl_dest = V.label(dest_row, "—", 12, TEXT, cursor="hand2")
+lbl_dest.pack(side="left")
+lnk_dest = V.label(dest_row, "Trocar", 12, ACC2, cursor="hand2")
+lnk_dest.pack(side="left", padx=(10, 0))
 
 c_n = V.Card(grid, pad=20)
 c_n.grid(row=0, column=1, sticky="nsew", padx=8)
@@ -613,7 +620,7 @@ def novo_evento():
     c = V.Card(top, pad=26, radius=20, width=500)
     c.pack(padx=14, pady=14)
     V.label(c.body, "Novo evento", 19, TEXT, "bold").pack(anchor="w")
-    V.label(c.body, "Cria a pasta em Filmes › Gyroflow Auto. Os próximos cartões vão direto para ela, sem perguntar.",
+    V.label(c.body, f"Cria a pasta em {nome_curto(base_destino())}. Os próximos cartões vão direto para ela, sem perguntar.",
             12, MUTED, wraplength=440).pack(anchor="w", pady=(4, 14))
     box, e = V.entry(c.body, "", 16)
     box.pack(fill="x")
@@ -648,6 +655,60 @@ def pasta_antiga():
         fixar_destino(p.name, p)
 
 
+def base_destino():
+    return Path(cfg_get("pasta_destino") or str(P.saida_dir()))
+
+
+def nome_curto(p: Path):
+    """'Filmes › Gyroflow Auto', 'PIX_4TB › EVENTOS'… — só as 2 últimas partes, para caber no card."""
+    partes = [x for x in p.parts if x not in ("/", "Users", "Volumes")]
+    traduz = {"Movies": "Filmes", "Videos": "Vídeos", "Desktop": "Mesa", "Documents": "Documentos"}
+    partes = [traduz.get(x, x) for x in partes][-2:]
+    return " › ".join(partes) or str(p)
+
+
+def na_nuvem(p: Path):
+    s = str(p)
+    if "Mobile Documents" in s or "OneDrive" in s or "Dropbox" in s or "Google Drive" in s or "GoogleDrive" in s:
+        return True
+    if P.IS_MAC:
+        h = str(Path.home())
+        return s == h + "/Desktop" or s.startswith((h + "/Desktop/", h + "/Documents"))
+    return False
+
+
+def atualizar_destino():
+    b = base_destino()
+    lbl_dest.config(text=nome_curto(b), fg=TEXT if b.exists() else WARN)
+
+
+def trocar_destino():
+    antiga = base_destino()
+    pasta = filedialog.askdirectory(parent=root, title="Onde salvar os vídeos estabilizados?",
+                                    initialdir=str(antiga if antiga.exists() else P.saida_dir()))
+    if not pasta:
+        return
+    nova = Path(pasta)
+    if na_nuvem(nova) and not confirmar(
+            "Pasta na nuvem",
+            f"{nome_curto(nova)} sincroniza com a nuvem (iCloud, OneDrive…).\n\n"
+            "Cada evento tem vários GB de vídeo: vai subir tudo e pode lotar o seu plano.\n\nUsar mesmo assim?",
+            "Usar esta pasta", perigo=True):
+        return
+    try:
+        os.listdir(nova)  # pede a permissão do macOS agora, com o painel na frente
+    except Exception:
+        pass
+    cfg_set("pasta_destino", str(nova))
+    fixo = cfg_get("evento_fixo")
+    if isinstance(fixo, dict) and fixo.get("pasta") and Path(fixo["pasta"]).parent == antiga:
+        novo = nova / fixo["nome"]
+        if not Path(fixo["pasta"]).exists() or not any(Path(fixo["pasta"]).iterdir()):
+            cfg_set("evento_fixo", {"nome": fixo["nome"], "pasta": str(novo)})
+    atualizar_destino()
+    toast(f"Os próximos eventos vão para: {nome_curto(nova)}")
+
+
 def voltar_automatico():
     cfg_set("evento_fixo", None)
     atualizar()
@@ -663,6 +724,8 @@ def ver_log():
 
 lnk_ev.bind("<Button-1>", lambda e: abrir_evento())
 lnk_auto.bind("<Button-1>", lambda e: voltar_automatico())
+lnk_dest.bind("<Button-1>", lambda e: trocar_destino())
+lbl_dest.bind("<Button-1>", lambda e: P.open_path(base_destino()) if base_destino().exists() else trocar_destino())
 V.Button(ev_btns, "Novo evento", novo_evento, "primary", size=12, height=32, padx=14).pack(side="left")
 V.Button(ev_btns, "Pasta antiga…", pasta_antiga, "ghost", size=12, height=32, padx=12).pack(side="left", padx=(8, 0))
 V.Button(acts, "Refazer cartão plugado", refazer, "primary", bg=BG).pack(side="left")
@@ -758,6 +821,7 @@ def atualizar_log():
 
 
 def atualizar():
+    atualizar_destino()
     st = status()
     e = st.get("estado")
     fila = int(st.get("fila") or 0)
