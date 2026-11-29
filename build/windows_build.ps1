@@ -21,7 +21,7 @@ Remove-Item -Recurse -Force (Join-Path $Stage 'python\include') -ErrorAction Sil
 Get-ChildItem $Stage -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
 
 Write-Host "ffmpeg"
-$ff = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip'
+$ff = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip'
 Invoke-WebRequest $ff -OutFile (Join-Path $Tmp 'ff.zip')
 Expand-Archive (Join-Path $Tmp 'ff.zip') -DestinationPath (Join-Path $Tmp 'ff') -Force
 Get-ChildItem (Join-Path $Tmp 'ff') -Recurse -Include ffmpeg.exe, ffprobe.exe | Copy-Item -Destination (Join-Path $Stage 'bin') -Force
