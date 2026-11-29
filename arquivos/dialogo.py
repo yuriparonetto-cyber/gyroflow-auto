@@ -16,7 +16,6 @@ resultado = {"v": padrao}
 
 root = tk.Tk()
 root.withdraw()
-V.definir_escala(root)
 try:
     root.iconphoto(True, tk.PhotoImage(file=str(Path(__file__).with_name("icone.png"))))
 except Exception:
