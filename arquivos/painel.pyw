@@ -1603,7 +1603,10 @@ def v_arrasta(e):
 
 def v_solta(e):
     if ARR["modo"]:
+        alca = ARR["modo"] in ("in", "out")
         ARR["modo"] = None
+        if alca:
+            guardar_marcas_auto()
         v_ir(VIS["pos"])
 
 
@@ -1665,6 +1668,11 @@ def _visor_pronto(dur):
         VIS["in"], VIS["out"] = VIS["auto"]["in_ms"], VIS["auto"]["out_ms"]
     else:
         VIS["in"], VIS["out"] = 0.0, VIS["dur"]
+    if not item:
+        chave = str(par[0]) if par and par[0] else str(VIS["fontes"][0])
+        mk = ler_marcas().get(chave)
+        if mk:
+            VIS["in"], VIS["out"] = float(mk[0]), float(min(mk[1], dur))
     VIS["pos"] = VIS["in"]
     VIS["in_d"] = VIS["out_d"] = VIS["in"]   # a barra roxa "abre" do início até o fim
     lbl_vnome.config(text=nome)
@@ -1672,8 +1680,8 @@ def _visor_pronto(dur):
     lbl_vtag.config(text=("na fila" if item else ("estabilizado" if par else "")) +
                     ("  ·  marque início (I) e fim (O)" if cortavel else ""))
     solto = (VIS.get("chave") or "").startswith(("pend:", "solto:"))
-    btn_vsalvar.set_text("Salvar corte" if item else "Exportar trecho")
-    if solto:
+    btn_vsalvar.set_text("Exportar trecho")
+    if solto or item:
         btn_vsalvar.pack_forget()   # ainda não estabilizado: o trecho vai junto no "Estabilizar este"
     elif not btn_vsalvar.winfo_ismapped():
         btn_vsalvar.pack(side="right")
@@ -1717,6 +1725,7 @@ def v_marca(qual):
     else:
         VIS["out"] = max(VIS["pos"], VIS["in"] + 1000)
     v_animar()
+    guardar_marcas_auto()
 
 
 def exportar_trecho():
@@ -1749,6 +1758,46 @@ def exportar_trecho():
     toast("Exportando o trecho…")
 
 
+MARCAS_FILE = P.APP_DIR / "marcas.json"
+
+
+def ler_marcas():
+    try:
+        return json.loads(MARCAS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def guardar_marcas_auto():
+    """Grava início/fim na hora (sem precisar clicar em nada). Clicar de novo no vídeo traz as marcas de volta."""
+    if not VIS["fontes"] or not VIS.get("dur_ok") or not corte_ligado():
+        return
+    it = VIS["item"]
+    inteiro = VIS["in"] <= 500 and VIS["out"] >= VIS["dur"] - 500
+    if it:
+        d = ler_cortes()
+        a = VIS["auto"]
+        if inteiro:
+            d[it["id"]] = {"sem_corte": True}
+        elif a and abs(VIS["in"] - a["in_ms"]) < 500 and abs(VIS["out"] - a["out_ms"]) < 500:
+            d.pop(it["id"], None)
+        else:
+            d[it["id"]] = {"in_ms": round(VIS["in"]), "out_ms": round(VIS["out"])}
+        salvar_cortes(d)
+    else:
+        chave = str(VIS["par"][0]) if VIS.get("par") and VIS["par"][0] else str(VIS["fontes"][0])
+        m = ler_marcas()
+        if inteiro:
+            m.pop(chave, None)
+        else:
+            m[chave] = [round(VIS["in"]), round(VIS["out"])]
+        tmp = P.APP_DIR / "marcas.tmp"
+        tmp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, MARCAS_FILE)
+    lbl_salvo.config(text="✓ salvo")
+    root.after(1500, lambda: lbl_salvo.config(text=""))
+
+
 def v_salvar_corte():
     it = VIS["item"]
     if not it:
@@ -1777,6 +1826,8 @@ btn_vsalvar = V.Button(vcorte, "Exportar trecho", v_salvar_corte, "primary", siz
 btn_vsalvar.pack(side="right")
 lbl_corte = V.label(vcorte, "", 11, ACC2, mono=True)
 lbl_corte.pack(side="left", padx=(12, 0))
+lbl_salvo = V.label(vcorte, "", 11, OK)
+lbl_salvo.pack(side="left", padx=(8, 0))
 for _k, _f in (("<space>", lambda e: v_tocar()), ("<Left>", lambda e: v_ir(VIS["pos"] - 1000)),
                ("<Right>", lambda e: v_ir(VIS["pos"] + 1000)), ("i", lambda e: v_marca("in")), ("o", lambda e: v_marca("out"))):
     root.bind(_k, _f)
@@ -2032,10 +2083,15 @@ def estabilizar_pendentes(quais=None):
     if not alvo:
         return
     grupos = {}
+    marcas = ler_marcas()
     for x in alvo:
         grupos.setdefault(str(Path(x).parent), []).append(Path(x).name)
     for d, nomes in grupos.items():
-        ENTREGA["fila"].append({"pasta": d, "so": sorted(nomes)})
+        ped = {"pasta": d, "so": sorted(nomes)}
+        cortes = {n: marcas[str(Path(d) / n)] for n in nomes if str(Path(d) / n) in marcas}
+        if cortes:
+            ped["cortes"] = cortes
+        ENTREGA["fila"].append(ped)
     gravar_pendentes([x for x in lst if x not in alvo])
     VL["sig"] = None
     entregar_proximo()
