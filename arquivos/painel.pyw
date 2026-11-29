@@ -1668,7 +1668,7 @@ def _visor_pronto(dur):
     VIS["pos"] = VIS["in"]
     VIS["in_d"] = VIS["out_d"] = VIS["in"]   # a barra roxa "abre" do início até o fim
     lbl_vnome.config(text=nome)
-    cortavel = corte_ligado()
+    cortavel = corte_ligado() and not (item and item.get("estado") in ("estabilizando", "aplicando cor", "juntando"))
     lbl_vtag.config(text=("na fila" if item else ("estabilizado" if par else "")) +
                     ("  ·  marque início (I) e fim (O)" if cortavel else ""))
     solto = (VIS.get("chave") or "").startswith(("pend:", "solto:"))
@@ -1790,7 +1790,7 @@ def ajustar_visor(_e=None):
         global VW, VH
         VIS["aj"] = None
         larg = colC.winfo_width() - 36
-        sobra = colC.winfo_height() - 390   # cabeçalho e controles do visor + card "Agora" com o histórico
+        sobra = colC.winfo_height() - 470   # cabeçalho e controles do visor + "Agora" (barra, tempo, botões) + histórico
         if larg < 100:
             return
         w = max(360, min(larg, int(sobra * 16 / 9)))
@@ -2328,7 +2328,7 @@ def atualizar():
             sub += f"   ·   {st['evento']}"
         lbl_sub.config(text=sub)
         pct = float(st.get("pct") or 0)
-        prog_box.pack(fill="x")
+        prog_box.pack(fill="x", before=act)
         prog.set(pct)
         lbl_pct.config(text=f"{pct:.0f}%")
         eta = st.get("eta") or 0
@@ -2343,7 +2343,7 @@ def atualizar():
         lbl_sub.config(text=f"{st.get('detalhe', '')}   ·   clique em Retomar para continuar")
         pct = st.get("pct")
         if pct:
-            prog_box.pack(fill="x")
+            prog_box.pack(fill="x", before=act)
             prog.set(float(pct))
             lbl_pct.config(text=f"{float(pct):.0f}%")
             lbl_eta.config(text="congelado — continua de onde parou")
@@ -2354,7 +2354,7 @@ def atualizar():
         pill.set("COPIANDO", ACC2, pulse=True)
         lbl_titulo.config(text="Copiando do cartão")
         lbl_sub.config(text=f"{st.get('detalhe', '')}   ·   {st.get('evento', '')}")
-        prog_box.pack(fill="x")
+        prog_box.pack(fill="x", before=act)
         if prog.pct is not None:
             prog.set(None)
         lbl_pct.config(text="")
@@ -2365,7 +2365,7 @@ def atualizar():
         lbl_fila.config(text="")
         sem_gyro = e == "erro" and "Gyroflow" in (st.get("detalhe") or "")
         if sem_gyro and not gyro_box.winfo_ismapped():
-            gyro_box.pack(anchor="w", pady=(16, 0))
+            gyro_box.pack(anchor="w", pady=(16, 0), before=act)
         elif not sem_gyro and gyro_box.winfo_ismapped():
             gyro_box.pack_forget()
         if e == "erro":
@@ -2404,7 +2404,7 @@ def atualizar():
     nfila = len(ler_fila())
     trabalhando = e in ("renderizando", "copiando", "pausado") or nfila > 0 or esta_pausado()
     if trabalhando and not ctrl_box.winfo_ismapped():
-        ctrl_box.pack(anchor="w", pady=(16, 0))
+        ctrl_box.pack(anchor="w", pady=(12, 0), before=act)
     elif not trabalhando and ctrl_box.winfo_ismapped():
         ctrl_box.pack_forget()
     atualizar_controles()
