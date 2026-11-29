@@ -2115,22 +2115,27 @@ def ligar_arrastar():
     except Exception as e:
         print("tkdnd indisponível:", e, file=sys.stderr)
         return False
-    aviso = tk.Frame(root, bg=SURF2, highlightthickness=2, highlightbackground=ACC1)
-    t1 = tk.Label(aviso, text="", bg=SURF2, fg=TEXT, font=V.font(20, "bold"))
-    t1.pack(expand=True, pady=(18, 2))
-    t2 = tk.Label(aviso, text="", bg=SURF2, fg=MUTED, font=V.font(12))
-    t2.pack(expand=True, pady=(0, 18))
-    est = {"ultimo": 0.0, "vigia": False, "zona": None}
+    # destaque sem cobrir nada: a borda da caixa acende e aparece uma etiqueta pequena no topo dela
+    etiqueta = tk.Label(root, text="", bg=ACC1, fg="#ffffff", font=V.font(12, "bold"), padx=12, pady=4)
+    est = {"ultimo": 0.0, "vigia": False, "zona": None, "cand": None, "cand_t": 0.0}
     ZONAS = {
-        "lista": ("Solte para adicionar à lista", "não começa — use ▶ Estabilizar", adicionar_lista, vids_card),
-        "visor": ("Solte para ver no visor", "não começa — use Estabilizar este", ver_no_visor, visor),
-        "geral": ("Solte para estabilizar", "vídeos, pasta do evento ou o cartão", receber_arquivos, root),
+        "lista": ("＋ Adicionar à lista", adicionar_lista, vids_card),
+        "visor": ("▶ Ver no visor", ver_no_visor, visor),
+        "geral": ("⤓ Estabilizar agora", receber_arquivos, None),
     }
 
+    def acende(card, on):
+        if card is None:
+            return
+        card.outline = ACC1 if on else LINE
+        card._tam = None
+        card._draw()
+
     def esconde():
-        aviso.place_forget()
-        est["vigia"] = False
-        est["zona"] = None
+        etiqueta.place_forget()
+        for z in ZONAS.values():
+            acende(z[2], False)
+        est.update(vigia=False, zona=None, cand=None)
 
     def vigia():  # o Mac nem sempre avisa quando o arrastar sai da janela: some sozinho sem sinal
         if not est["vigia"]:
@@ -2140,30 +2145,48 @@ def ligar_arrastar():
         else:
             root.after(200, vigia)
 
+    def aplica(zona):
+        antiga = est["zona"]
+        if antiga and ZONAS[antiga][2] is not None:
+            acende(ZONAS[antiga][2], False)
+        est["zona"] = zona
+        texto, _f, card = ZONAS[zona]
+        etiqueta.config(text=texto)
+        if card is None:
+            etiqueta.place(in_=root, relx=0.5, y=10, anchor="n")
+        else:
+            acende(card, True)
+            etiqueta.place(in_=card, relx=0.5, y=8, anchor="n")
+        etiqueta.lift()
+
     def mostra(zona):
-        est["ultimo"] = time.time()
-        if est["zona"] != zona:
-            est["zona"] = zona
-            a, b, _f, area = ZONAS[zona]
-            t1.config(text=a)
-            t2.config(text=b)
-            if zona == "geral":
-                aviso.place(in_=root, relx=0.5, rely=0.5, anchor="center", relwidth=0.5, relheight=0.26)
-            else:   # destaca a própria caixa onde vai cair
-                aviso.place(in_=area, relx=0.5, rely=0.5, anchor="center", relwidth=0.92, relheight=0.8)
-            aviso.lift()
+        if zona == "atual":            # em cima da etiqueta: continua na área que já estava acesa
+            zona = est["zona"] or "geral"
+        agora = time.time()
+        est["ultimo"] = agora
+        if est["zona"] is None:
+            aplica(zona)
+        elif zona != est["zona"]:
+            # só troca de área se o mouse ficar nela um instante (não pisca na divisa entre as caixas)
+            if est["cand"] != zona:
+                est["cand"], est["cand_t"] = zona, agora
+            elif agora - est["cand_t"] > 0.15:
+                aplica(zona)
+        else:
+            est["cand"] = None
         if not est["vigia"]:
             est["vigia"] = True
             root.after(200, vigia)
         return "copy"
 
     def solta(zona, dados):
+        zona = est["zona"] or (zona if zona != "atual" else "geral")   # vale a área que estava acesa
         esconde()
         try:
             arquivos = list(root.tk.splitlist(dados))
         except Exception:
             arquivos = [dados]
-        root.after(10, lambda: ZONAS[zona][2](arquivos))
+        root.after(10, lambda: ZONAS[zona][1](arquivos))
         return "copy"
 
     def registrar(w, zona):
@@ -2178,6 +2201,7 @@ def ligar_arrastar():
         except Exception as e:
             print("tkdnd registro:", e, file=sys.stderr)
     DND["registrar"] = registrar
+    registrar(etiqueta, "atual")
     for w in (root, wrap, body, colE, colC, colD):
         registrar(w, "geral")
     for w in (vids_card, vids_card.body, vl_area, vl_cv, vl_in):
