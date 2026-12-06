@@ -20,13 +20,16 @@ Precisa ter o [Gyroflow](https://gyroflow.xyz/download) instalado antes (qualque
   Ajustes do Sistema > Privacidade e Segurança > "Abrir Mesmo Assim".
 - **Windows:** abra o instalador. Se aparecer "O Windows protegeu o computador":
   Mais informações > Executar assim mesmo.
-- Depois de instalado, as atualizações aparecem dentro do próprio app.
+- Depois de instalado, o próprio app avisa quando tem versão nova.
 
-## Painel
+## Versão 3.0
 
-Um painel escuro mostra tudo ao vivo: se está ligado, o vídeo que está estabilizando (com % e quanto falta), a fila, o último evento, o total de vídeos estabilizados e a atividade. A suavidade (30%, 60% padrão, 80%), o "Refazer cartão plugado" e o "Aplicar cor" ficam a um clique. Quando chega um evento novo, a pergunta aparece no próprio painel.
+App novo, numa janela só: **projetos** com a grade de vídeos, **editor** com prévia estabilizada (corte de entrada/saída, proporção, estabilização e cor por vídeo, setas para ir ao próximo), **fila** com pausar/cancelar e **modo automático ou manual**. Arraste vídeos para a janela ou plugue o cartão.
 
-Também no painel: **Fila** (ver e remover o que está sendo estabilizado), **Novo evento / Pasta antiga** (escolher para onde vão os próximos cartões) e **Estabilizar pasta** (os brutos ficam guardados em `<Evento>/BRUTOS`).
+- Corta sozinho a decolagem e o pouso dos voos de drone.
+- Se o Mac dormir ou o Gyroflow travar no meio, ele começa aquele vídeo de novo sozinho.
+- Avisa dentro do app quando sai versão nova.
+- Quem tem a 2.x: a 2.3 mostra o botão **Baixar a 3.0**. Instale por cima; projetos e ajustes vêm junto.
 
 ## O que ele faz
 

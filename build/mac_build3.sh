@@ -42,7 +42,9 @@ for t in ffmpeg ffprobe; do
   unzip -o -q "$W/$t.zip" -d "$C/Resources/bin"
 done
 curl -fsSL "https://github.com/gyroflow/mp4-merge/releases/download/v0.1.11/$MERGE" -o "$C/Resources/bin/mp4_merge"
-swiftc -O -target "$ARCH-apple-macos12" "$HERE/build/corgpu.swift" -o "$C/Resources/bin/corgpu"
+# Intel: as bibliotecas de compatibilidade do Swift para macOS 12 só vêm para arm64 nas Command Line Tools
+SWMIN=12; [ "$ARCH" = x86_64 ] && SWMIN=13
+swiftc -O -target "$ARCH-apple-macos$SWMIN" "$HERE/build/corgpu.swift" -o "$C/Resources/bin/corgpu"
 chmod +x "$C/Resources/bin/"*
 
 echo "• app $VER"

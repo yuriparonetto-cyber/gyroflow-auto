@@ -1156,8 +1156,40 @@ def checar_atualizacao():
 
 
 def mostrar_atualizacao():
+    if PONTE:
+        return mostrar_ponte()
     if NOVA["v"] and not upd.winfo_ismapped():
         lbl_upd.config(text=f"Nova versão {NOVA['v']} disponível   ·   você está na {VERSAO}")
+        upd.pack(fill="x", pady=(0, 12), before=body)
+
+
+# 2.3 = ponte para a 3.0 (app novo): a 2.x não se atualiza sozinha para ela, então mostra onde baixar
+PONTE = _v(VERSAO) >= (2, 3)
+
+
+def _url_v3():
+    import platform
+    marca = ("Windows-Instalador.exe" if P.IS_WIN else
+             "Mac-AppleSilicon.dmg" if platform.machine() == "arm64" else "Mac-Intel.dmg")
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                     headers={"User-Agent": "GyroflowAuto"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            for a in json.load(r).get("assets") or []:
+                if a.get("name", "").endswith(marca):
+                    return a["browser_download_url"]
+    except Exception:
+        pass
+    return f"https://github.com/{REPO}/releases/latest"
+
+
+def mostrar_ponte():
+    if not PONTE:
+        return
+    lbl_upd.config(text="Chegou o Gyroflow Auto 3.0 (app novo).  Baixe e instale: seus eventos e ajustes vêm junto.")
+    btn_upd.set_text("Baixar a 3.0")
+    if not upd.winfo_ismapped():
         upd.pack(fill="x", pady=(0, 12), before=body)
 
 
@@ -1167,6 +1199,11 @@ def ocupado():
 
 
 def atualizar_app():
+    if PONTE:
+        import webbrowser
+        threading.Thread(target=lambda: webbrowser.open(_url_v3()), daemon=True).start()
+        toast("Abrindo o download da 3.0 no navegador…")
+        return
     if NOVA["baixando"]:
         return
     if NOVA.get("pendente"):
@@ -3100,6 +3137,7 @@ atualizar()
 root.after(300, loop)
 root.after(50, anima)
 root.after(4000, checar_atualizacao)
+root.after(2500, mostrar_ponte)
 root.after(1500, checar_abrir)
 if _ARGS:
     root.after(2500, lambda: receber_arquivos(_ARGS))

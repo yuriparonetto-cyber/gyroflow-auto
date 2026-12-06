@@ -36,6 +36,13 @@ def lut_final(camera, params, tamanho=33):
 def corgpu():
     if not P.IS_MAC:
         return None
+    import platform
+    if platform.machine() == "x86_64":   # no Intel ele é compilado para o macOS 13+; antes disso vai pelo ffmpeg
+        try:
+            if int(platform.mac_ver()[0].split(".")[0]) < 13:
+                return None
+        except ValueError:
+            return None
     t = Path(P.tool("corgpu"))
     return str(t) if t.is_absolute() and t.exists() else None
 
