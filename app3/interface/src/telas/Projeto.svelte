@@ -1,0 +1,122 @@
+<script>
+  import { app, clipesDe, projetoAtivo, toast, encurtar } from '../lib/estado.svelte.js'
+  import { post, nativo } from '../lib/api.js'
+  import ClipeCard from '../comp/ClipeCard.svelte'
+  import Botao from '../comp/Botao.svelte'
+  import Icone from '../comp/Icone.svelte'
+  import PainelExportacao from '../comp/PainelExportacao.svelte'
+  const proj = $derived(projetoAtivo())
+  const clipes = $derived(proj ? clipesDe(proj.id) : [])
+  let filtro = $state('todos')
+  const FILTROS = { todos: 'Todos', esperando: 'Esperando você', trabalhando: 'Trabalhando', prontos: 'Prontos' }
+  const grupo = (c) => (c.estado === 'pronto' ? 'prontos'
+    : ['novo', 'desatualizado', 'erro', 'cancelado'].includes(c.estado) ? 'esperando' : 'trabalhando')
+  const visiveis = $derived(filtro === 'todos' ? clipes : clipes.filter((c) => grupo(c) === filtro))
+  const esperando = $derived(clipes.filter((c) => grupo(c) === 'esperando'))
+  const manual = $derived(app.prefs.modo === 'manual')
+  let lateral = $state(null)   // null = segue o modo (aberta no manual)
+  const mostraLateral = $derived(lateral ?? manual)
+  let novoNome = $state('')
+  let criando = $state(false)
+  async function criar() {
+    if (!novoNome.trim()) return
+    await post('projetos/criar', { nome: novoNome })
+    novoNome = ''; criando = false
+    toast('Projeto criado. Os próximos cartões entram nele.', 'ok')
+  }
+  async function adicionar() {
+    const n = nativo()
+    if (!n) return toast('Arraste os vídeos para esta tela.', 'info')
+    const caminhos = await n.escolher_videos()
+    if (caminhos?.length) {
+      const r = await post('importar', { caminhos, projeto: proj?.id, iniciar: false })
+      toast(`${r.novos + (r.existentes?.length || 0)} vídeo(s) no projeto. Ajuste e clique em Estabilizar.`, 'ok')
+    }
+  }
+</script>
+<div class="tela">
+  {#if proj}
+    <header>
+      <div class="titulo">
+        <div class="caps">Projeto</div>
+        <h1>{proj.nome}</h1>
+        <button class="pasta dim" onclick={() => post('mostrar', { caminho: proj.pasta })} title="Abrir a pasta">
+          <Icone nome="pasta" tam={14} /> {encurtar(proj.pasta)}
+        </button>
+      </div>
+      <div class="acoes">
+        <Botao tipo="sutil" icone="mais" onclick={() => (criando = !criando)}>Novo projeto</Botao>
+        <Botao tipo="fantasma" icone="filme" onclick={adicionar}>Adicionar vídeos</Botao>
+        <Botao tipo={mostraLateral ? 'sutil' : 'fantasma'} icone="ajustes" onclick={() => (lateral = !mostraLateral)}>Exportação</Botao>
+        {#if esperando.length}
+          <Botao tipo="primario" icone="play" onclick={() => post('clipes/estabilizar', { ids: esperando.map((c) => c.id) })}>
+            {manual ? 'Exportar' : 'Estabilizar'} {esperando.length}
+          </Botao>
+        {/if}
+      </div>
+    </header>
+  {:else}
+    <header><div><h1>Nenhum projeto ainda</h1><p class="muted">Crie um projeto ou plugue um cartão — ele cria um projeto com a data de hoje.</p></div></header>
+  {/if}
+
+  {#if criando || !proj}
+    <form class="novo" onsubmit={(e) => { e.preventDefault(); criar() }}>
+      <input placeholder="Nome do projeto (ex.: Casamento Ana e Leo)" bind:value={novoNome} />
+      <Botao tipo="primario" icone="ok" onclick={criar} desativado={!novoNome.trim()}>Criar</Botao>
+    </form>
+  {/if}
+
+  {#if proj}
+    <div class="filtros">
+      {#each Object.entries(FILTROS) as [k, txt]}
+        <button class:on={filtro === k} onclick={() => (filtro = k)}>
+          {txt}<span class="num">{k === 'todos' ? clipes.length : clipes.filter((c) => grupo(c) === k).length}</span>
+        </button>
+      {/each}
+    </div>
+    <div class="corpo">
+    <div class="lista">
+    {#if visiveis.length}
+      <div class="grade" data-zona="grade">
+        {#each visiveis as c, i (c.id)}
+          <ClipeCard clipe={c} indice={i} selecionado={app.clipeAberto === c.id} onabrir={(x) => (app.clipeAberto = x.id)} />
+        {/each}
+      </div>
+    {:else}
+      <div class="vazio" data-zona="grade">
+        <Icone nome="filme" tam={34} traco={1.3} />
+        <b>{clipes.length ? 'Nada aqui neste filtro' : 'Arraste vídeos para cá'}</b>
+        <span class="muted">{clipes.length ? '' : 'Ou plugue o cartão. Soltar aqui só adiciona — nada começa sozinho.'}</span>
+      </div>
+    {/if}
+    </div>
+    {#if mostraLateral}<PainelExportacao {clipes} onfechar={() => (lateral = false)} />{/if}
+    </div>
+  {/if}
+</div>
+<style>
+  .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; }
+  .titulo { min-width: 0; }
+  h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.02em; }
+  .pasta { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; padding: 2px 0; font-size: 12.5px; max-width: 520px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pasta:hover { color: var(--ciano); }
+  .acoes { display: flex; gap: 8px; flex-wrap: wrap; }
+  .novo { display: flex; gap: 10px; animation: abre 260ms var(--suave); }
+  .novo input { flex: 1; height: 44px; border-radius: 12px; border: 1px solid var(--linha2); background: var(--surf); padding: 0 16px; font-size: 15px;
+    user-select: text; transition: border-color var(--medio); }
+  .novo input:focus { outline: none; border-color: var(--violeta); }
+  .filtros { display: flex; gap: 6px; }
+  .filtros button { display: flex; gap: 8px; align-items: center; height: 32px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--linha);
+    background: transparent; color: var(--muted); font-weight: 600; font-size: 12.5px; transition: all var(--medio) var(--suave); }
+  .filtros button:hover { color: var(--texto); }
+  .filtros button.on { background: var(--surf2); color: var(--texto); border-color: var(--linha2); }
+  .filtros span { font-size: 11px; color: var(--dim); }
+  .corpo { display: flex; gap: 18px; align-items: flex-start; }
+  .lista { flex: 1; min-width: 0; }
+  .grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
+  .vazio { border: 1.5px dashed var(--linha2); border-radius: var(--r4); padding: 60px 20px; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--dim); }
+  .vazio b { color: var(--texto); font-size: 16px; }
+  @keyframes abre { from { opacity: 0; transform: translateY(-6px); } }
+</style>

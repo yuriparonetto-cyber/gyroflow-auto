@@ -1,0 +1,76 @@
+<script>
+  import { ATIVOS, ESTADOS, tempo } from '../lib/estado.svelte.js'
+  import { post, arquivo } from '../lib/api.js'
+  import Etiqueta from './Etiqueta.svelte'
+  import Progresso from './Progresso.svelte'
+  import Icone from './Icone.svelte'
+  let { clipe, indice = 0, onabrir, selecionado = false } = $props()
+  const ativo = $derived(ATIVOS.includes(clipe.estado) && clipe.estado !== 'na_fila')
+  const pct = $derived(clipe.progresso?.pct ?? null)
+  const aj = $derived(clipe.ajustes || {})
+  // miniatura no formato de saída (9:16, 1:1…): o quadro mostra o que vai sair, centralizado como no render
+  const PROP = { '16:9': 16 / 9, '4:3': 4 / 3, '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1 }
+  const razao = $derived(PROP[aj.estab?.proporcao] ?? ((clipe.info?.largura || 16) / (clipe.info?.altura || 9)))
+  const CAIXA = 16 / 10
+  const tamQuadro = $derived(razao >= CAIXA ? { w: 100, h: (CAIXA / razao) * 100 } : { w: (razao / CAIXA) * 100, h: 100 })
+  const podeIniciar = $derived(['novo', 'desatualizado', 'erro', 'cancelado'].includes(clipe.estado))
+</script>
+<div class="clipe" data-clipe={clipe.id} class:selecionado role="button" tabindex="0" style:--i={indice}
+  onclick={() => onabrir?.(clipe)} onkeydown={(e) => e.key === 'Enter' && onabrir?.(clipe)}>
+  <div class="mini" style:--c={ESTADOS[clipe.estado]?.cor}>
+    {#if clipe.miniatura}
+      <img class="fundo" src={arquivo(clipe.miniatura)} alt="" loading="lazy" />
+      <div class="quadro" style:width="{tamQuadro.w}%" style:height="{tamQuadro.h}%">
+        <img src={arquivo(clipe.miniatura)} alt="" loading="lazy" />
+      </div>
+    {:else}<div class="cam"><Icone nome={clipe.camera === 'DJI' ? 'giro' : 'camera'} tam={22} traco={1.5} /></div>{/if}
+    <span class="dur num">{tempo(clipe.info?.duracao)}</span>
+    {#if aj.estab?.proporcao && aj.estab.proporcao !== 'original'}<span class="prop">{aj.estab.proporcao}</span>{/if}
+    {#if aj.cor?.ativa}<span class="cor">COR</span>{/if}
+  </div>
+  <div class="corpo">
+    <div class="nome" title={clipe.nome}>{clipe.nome}</div>
+    <div class="linha">
+      <Etiqueta estado={clipe.estado} />
+      {#if podeIniciar}
+        <button class="ir" title="Estabilizar" onclick={(e) => { e.stopPropagation(); post('clipes/estabilizar', { ids: [clipe.id] }) }}>
+          <Icone nome={clipe.estado === 'novo' ? 'play' : 'refazer'} tam={14} />
+        </button>
+      {/if}
+    </div>
+    {#if ativo}<div class="prog"><Progresso pct={pct} alto={4} /></div>{/if}
+    {#if clipe.estado === 'erro' && clipe.erro}<div class="erro" title={clipe.erro}>{clipe.erro}</div>{/if}
+  </div>
+</div>
+<style>
+  .clipe { border-radius: var(--r3); background: var(--surf); border: 1px solid var(--linha); overflow: hidden;
+    transition: transform var(--medio) var(--suave), border-color var(--medio), box-shadow var(--medio);
+    animation: entra 420ms var(--suave) backwards; animation-delay: calc(var(--i) * 30ms); }
+  .clipe:hover { transform: translateY(-3px); border-color: var(--linha2); box-shadow: var(--sombra); }
+  .selecionado { border-color: var(--violeta); box-shadow: 0 0 0 1px var(--violeta), var(--sombra-viva); }
+  .mini { position: relative; aspect-ratio: 16/10; display: grid; place-items: center; color: var(--dim);
+    background: radial-gradient(120% 90% at 30% 20%, color-mix(in srgb, var(--c) 16%, var(--surf2)), var(--bg2)); }
+  .cam { opacity: .7; }
+  .mini { overflow: hidden; }
+  img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: aparece 400ms var(--suave); }
+  img.fundo { filter: blur(14px) brightness(.45) saturate(1.2); transform: scale(1.15); }
+  .quadro { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); overflow: hidden; border-radius: 4px;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 8px 24px -8px #000;
+    transition: width 360ms var(--suave), height 360ms var(--suave); }
+  @keyframes aparece { from { opacity: 0; } }
+  .dur, .prop, .cor { position: absolute; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+    background: rgba(0, 0, 0, .55); backdrop-filter: blur(6px); color: var(--texto); }
+  .dur { right: 8px; bottom: 8px; }
+  .prop { left: 8px; bottom: 8px; color: var(--ciano); }
+  .cor { left: 8px; top: 8px; color: #fff; background: var(--grad); }
+  .corpo { padding: 10px 12px 12px; }
+  .nome { font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; }
+  .linha { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .ir { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--linha2); background: var(--surf2); color: var(--texto);
+    display: grid; place-items: center; transition: background var(--medio), transform var(--rapido); }
+  .ir:hover { background: var(--violeta); border-color: transparent; }
+  .ir:active { transform: scale(.9); }
+  .prog { margin-top: 10px; }
+  .erro { margin-top: 8px; font-size: 12px; color: var(--erro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @keyframes entra { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+</style>

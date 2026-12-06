@@ -1,0 +1,270 @@
+"""Testes do núcleo (rápidos: o render do Gyroflow é simulado). Rodar: python3 -m unittest discover -s testes"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+TMP = Path(tempfile.mkdtemp(prefix="gfa3_teste_"))
+os.environ["GFA3_DADOS"] = str(TMP / "dados")
+os.environ["GFA3_CACHE"] = str(TMP / "cache")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from nucleo import plataforma as P          # noqa: E402
+P.notify = lambda *a, **k: None
+P.manter_acordado = lambda *a, **k: None
+from nucleo import gyro as G                # noqa: E402
+from nucleo.cartao import agrupar           # noqa: E402
+from nucleo.estado import Estado, assinatura  # noqa: E402
+from nucleo.fila import Fila                # noqa: E402
+from nucleo.midia import FFMPEG, ler_info, tamanho_saida  # noqa: E402
+
+G.gyroflow = lambda *a, **k: sys.executable   # "existe" (o render é simulado)
+
+
+def video_teste(caminho, seg=2):
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=640x360:r=30:d={seg}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(caminho)], check=True)
+    return caminho
+
+
+class RenderFalso:
+    """Faz o papel do Gyroflow: guarda o preset recebido e copia a entrada para a saída."""
+
+    def __init__(self, segundos=0.0):
+        self.presets, self.segundos = [], segundos
+
+    def __call__(self, exe, src, p, params, dur, progresso=None, pausado=None, cancelado=None, gpu=None):
+        self.presets.append(p)
+        t0 = time.time()
+        while time.time() - t0 < self.segundos:
+            if cancelado and cancelado():
+                raise G.Cancelado()
+            while pausado and pausado():
+                time.sleep(0.05)
+            if progresso:
+                progresso(min(100, (time.time() - t0) / self.segundos * 100), 0)
+            time.sleep(0.05)
+        pasta = Path(p["output"]["output_folder"].replace("file://", "").replace("%20", " "))
+        shutil.copy(src, pasta / p["output"]["output_filename"])
+        return 0, ""
+
+
+def esperar(cond, seg=20):
+    t0 = time.time()
+    while time.time() - t0 < seg:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class TesteMedidas(unittest.TestCase):
+    def test_proporcao(self):
+        self.assertEqual(tamanho_saida(3840, 2160, "9:16"), (1212, 2160))
+        self.assertEqual(tamanho_saida(3840, 2880, "16:9"), (3840, 2160))
+        self.assertEqual(tamanho_saida(3840, 2160, "original"), (3840, 2160))
+        self.assertEqual(tamanho_saida(5312, 4648, "1:1"), (4648, 4648))
+
+    def test_preset_usa_ajustes_do_clipe(self):
+        info = {"largura": 3840, "altura": 2160, "bitrate": 120e6, "audio": True}
+        p, params = G.preset({"proporcao": "9:16", "uniformidade": 100, "correcao_lente": 50}, {}, info,
+                             TMP, "x.mp4", trecho=(1000, 5000))
+        self.assertEqual((p["output"]["output_width"], p["output"]["output_height"]), (1212, 2160))
+        self.assertEqual(p["stabilization"]["smoothing_params"][0]["value"], 1.0)
+        self.assertEqual(p["stabilization"]["lens_correction_amount"], 0.5)
+        self.assertEqual(p["trim_ranges_ms"], [[1000.0, 5000.0]])
+        self.assertEqual(params["output_width"], 1212)
+
+    def test_agrupa_capitulos_gopro(self):
+        pasta = TMP / "cartao"
+        pasta.mkdir(exist_ok=True)
+        nomes = ["GX010123.MP4", "GX020123.MP4", "GX010124.MP4"]
+        for n in nomes:
+            (pasta / n).write_bytes(b"x")
+        g = agrupar([pasta / n for n in nomes], Estado(TMP / "e_ag.json").prefs, info_de=lambda p: {})
+        self.assertEqual([[x.name for x in gr["partes"]] for gr in g],
+                         [["GX010123.MP4", "GX020123.MP4"], ["GX010124.MP4"]])
+
+
+class TesteEstadoEFila(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(dir=TMP))
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.prefs["pasta_destino"] = str(self.base / "saida")
+        self.proj = self.estado.criar_projeto("Teste")
+        self.video = video_teste(self.base / "GX010001.MP4")
+
+    def novo_clipe(self):
+        c = self.estado.adicionar_clipe(self.proj["id"], "GoPro", [self.video], ler_info(self.video))
+        self.estado.mudar(c["id"], brutos=[str(self.video)])
+        self.estado.ajustar_clipe(c["id"], {"corte": {"auto": False}})
+        return c["id"]
+
+    def test_ajuste_depois_de_entrar_na_fila_vale_no_render(self):
+        """O bug do 9:16: mudar a proporção com o clipe já na fila TEM que valer."""
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        fila.pausar(True)
+        cid = self.novo_clipe()
+        fila.enfileirar(cid)
+        self.estado.ajustar_clipe(cid, {"estab": {"proporcao": "9:16"}})
+        fila.pausar(False)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        out = render.presets[-1]["output"]
+        self.assertEqual((out["output_width"], out["output_height"]), (200, 360))
+        c = self.estado.clipe(cid)
+        self.assertTrue(Path(c["saida"]).exists())
+        self.assertEqual(Path(c["saida"]).parent, Path(self.proj["pasta"]))
+
+    def test_pronto_fica_desatualizado_e_volta(self):
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        cid = self.novo_clipe()
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+        self.estado.ajustar_clipe(cid, {"estab": {"uniformidade": 90}})
+        self.assertEqual(self.estado.clipe(cid)["estado"], "desatualizado")
+        self.estado.ajustar_clipe(cid, {"estab": {"uniformidade": 60}})
+        self.assertEqual(self.estado.clipe(cid)["estado"], "pronto")
+
+    def test_corte_marcado(self):
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        cid = self.novo_clipe()
+        self.estado.ajustar_clipe(cid, {"corte": {"in_ms": 200, "out_ms": 1500}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+        self.assertEqual(render.presets[-1]["trim_ranges_ms"], [[200.0, 1500.0]])
+
+    def test_cancelar_no_meio(self):
+        fila = Fila(self.estado, renderizar=RenderFalso(segundos=5))
+        cid = self.novo_clipe()
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "estabilizando"))
+        fila.cancelar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "cancelado"))
+
+    def test_pausa_segura_o_render(self):
+        render = RenderFalso(segundos=1)
+        fila = Fila(self.estado, renderizar=render)
+        cid = self.novo_clipe()
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "estabilizando"))
+        fila.pausar(True)
+        time.sleep(1.5)
+        self.assertEqual(self.estado.clipe(cid)["estado"], "estabilizando")
+        fila.pausar(False)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+
+    def test_estado_sobrevive_reabrir(self):
+        cid = self.novo_clipe()
+        self.estado.ajustar_clipe(cid, {"estab": {"proporcao": "1:1"}, "cor": {"ativa": True, "exposicao": -1}})
+        de_novo = Estado(self.base / "estado.json")
+        c = de_novo.clipe(cid)
+        self.assertEqual(c["ajustes"]["estab"]["proporcao"], "1:1")
+        self.assertEqual(c["ajustes"]["cor"]["exposicao"], -1)
+        self.assertEqual(c["ajustes"]["estab"]["uniformidade"], 60)   # o resto vem do padrão
+        self.assertNotEqual(assinatura(c["ajustes"]), assinatura({}))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestVoo(unittest.TestCase):
+    """Remover decolagem e pouso: começa 2,5 s depois de sair do chão, termina 2,5 s antes de tocar."""
+
+    def _voo(self, botao=True, arma=9.0, decola=11.0, toca=79.0, mao=88.0, total=90.0, fps=30, acc=True):
+        import math, random
+        from nucleo import gyro as G
+        random.seed(1)
+        d, yaw = [], 0.0
+        for f in range(int(total * fps)):
+            s = f / fps
+            voando = decola <= s < toca
+            if voando:
+                yaw += (25 + 15 * math.sin(s)) / fps
+            if botao and s < 0.6:
+                yaw += 40 / fps                                    # apertar o botão da GoPro
+            if mao <= s < mao + 1.5:
+                yaw += 150 / fps                                   # pegam o drone na mão
+            g = 1.0
+            if arma <= s < toca:
+                g += random.uniform(-0.04, 0.04)                   # motor armado no chão: tremor fraco
+            if voando:
+                g += random.uniform(-0.2, 0.2)                     # voando: tremor forte
+            if decola <= s < decola + 0.8:
+                g += 0.25                                          # empuxo saindo do chão
+            if toca - 0.2 <= s < toca:
+                g += 0.9                                           # pancada do pouso
+            a = math.radians(yaw) / 2
+            x = {"frame": f, "timestamp_ms": s * 1000, "org_quat": [math.cos(a), 0, 0, math.sin(a)]}
+            if acc:
+                x["org_acc"] = [0, 0, g * 9.80665]
+            d.append(x)
+        return G.achar_voo(d)
+
+    def test_corta_depois_de_decolar_e_antes_de_pousar(self):
+        r = self._voo()
+        self.assertAlmostEqual(r["in_ms"], 13500, delta=300)    # decolou 11 s → começa 13,5 s
+        self.assertAlmostEqual(r["out_ms"], 76500, delta=300)   # tocou 79 s → termina 76,5 s
+
+    def test_motor_armado_no_chao_nao_conta(self):
+        self.assertGreater(self._voo()["decolou_ms"], 10500)    # armou aos 9 s, decolou aos 11 s
+
+    def test_sem_acelerometro_usa_o_giro(self):
+        r = self._voo(acc=False)
+        self.assertAlmostEqual(r["in_ms"], 13500, delta=400)
+        self.assertAlmostEqual(r["out_ms"], 76500, delta=400)
+
+    def test_video_que_ja_comeca_voando_nao_corta_o_inicio(self):
+        r = self._voo(botao=False, arma=0, decola=0, toca=60, mao=999, total=70)
+        self.assertEqual(r["in_ms"], 0)
+        self.assertAlmostEqual(r["out_ms"], 57500, delta=300)
+
+    def test_sem_voo_nao_corta(self):
+        self.assertIsNone(self._voo(arma=999, decola=999, toca=999))
+
+
+class TestVooReal(unittest.TestCase):
+    """Voos FPV de verdade (GoPro em cima do drone), conferidos quadro a quadro."""
+    ESPERADO = {   # decolou, pousou (s)
+        "GX019787": (15.6, 237.2),   # pousa com pancada e depois mexem no drone
+        "GX019788": (36.4, 298.3),   # fica 20 s no chão com o motor armado antes de decolar
+        "GX019791": (20.3, 211.2),   # depois do pouso pegam o drone na mão
+        "GX019798": (67.0, 207.5),   # carregam o drone aos 38 s, ele fica parado e só decola aos 67 s
+    }
+
+    def test_decolagem_e_pouso(self):
+        import gzip
+        from nucleo import gyro as G
+        for n, (dec, pou) in self.ESPERADO.items():
+            with gzip.open(Path(__file__).parent / "dados" / f"voo_{n}.json.gz", "rt") as f:
+                r = G.achar_voo(json.load(f))
+            self.assertAlmostEqual(r["decolou_ms"] / 1000, dec, delta=1.5, msg=n)
+            self.assertAlmostEqual(r["pousou_ms"] / 1000, pou, delta=1.5, msg=n)
+
+
+class TestTravou(unittest.TestCase):
+    def test_gyroflow_calado_e_encerrado(self):
+        import tempfile, stat
+        from nucleo import gyro as G
+        d = Path(tempfile.mkdtemp())
+        exe = d / "gyroflow_falso"
+        exe.write_text("#!/bin/sh\necho 'Rendering progress: 1/100 frames (1.00%)'\nsleep 30\n")
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+        antes = G.SEM_RESPOSTA_S
+        G.SEM_RESPOSTA_S = 1
+        try:
+            t = time.monotonic()
+            with self.assertRaises(G.Travou):
+                G.renderizar(str(exe), d / "x.mp4", {}, {}, 10)
+            self.assertLess(time.monotonic() - t, 10)
+        finally:
+            G.SEM_RESPOSTA_S = antes

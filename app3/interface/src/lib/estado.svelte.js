@@ -1,0 +1,131 @@
+// Estado da interface: espelho do núcleo, atualizado pelos eventos ao vivo.
+import { get, ouvir } from './api.js'
+
+export const app = $state({
+  pronto: false,
+  conectado: false,
+  versao: '',
+  plataforma: '',
+  prefs: {},
+  padrao: {},
+  ativo: null,
+  projetos: [],
+  clipes: {},
+  fila: { ordem: [], atual: null, pausada: false },
+  cartoes: [],
+  historico: [],
+  tela: 'inicio',          // inicio | projeto | historico | ajustes
+  clipeAberto: null,       // editor aberto por cima da tela
+  toasts: [],
+  atualizacao: null,       // {v, url} quando há versão nova publicada
+})
+
+export async function carregar() {
+  const f = await get('foto')
+  Object.assign(app, {
+    versao: f.versao, plataforma: f.plataforma, prefs: f.prefs, padrao: f.padrao, ativo: f.ativo,
+    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao,
+    clipes: Object.fromEntries(f.clipes.map((c) => [c.id, c])),
+  })
+  try {
+    const h = await get('historico', { n: 200 })
+    app.historico = h.linhas.map(linhaParaItem).filter(Boolean)
+  } catch { /* sem histórico ainda */ }
+  app.pronto = true
+}
+
+function linhaParaItem(l) {
+  const m = l.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+(.*)$/)
+  if (!m) return null
+  const t = new Date(m[1].replace(' ', 'T')).getTime() / 1000
+  const nivel = /erro/i.test(m[2]) ? 'erro' : /aviso/i.test(m[2]) ? 'aviso' : 'info'
+  return { t, msg: m[2], nivel }
+}
+
+const upsert = (lista, item, chave = 'id') => {
+  const i = lista.findIndex((x) => x[chave] === item[chave])
+  if (i >= 0) lista[i] = { ...lista[i], ...item }
+  else lista.push(item)
+}
+
+export function iniciarEventos() {
+  return ouvir(({ tipo, dados: d }) => {
+    switch (tipo) {
+      case 'clipe': {
+        const ant = app.clipes[d.id]
+        app.clipes[d.id] = { ...d, progresso: d.progresso ?? (ant?.estado === d.estado ? ant?.progresso : undefined) }
+        break
+      }
+      case 'progresso':
+        if (app.clipes[d.id]) app.clipes[d.id].progresso = { etapa: d.etapa, pct: d.pct, eta: d.eta }
+        break
+      case 'clipe_removido': delete app.clipes[d.id]; break
+      case 'projeto': upsert(app.projetos, d); break
+      case 'ativo': app.ativo = d.id; break
+      case 'padrao': app.padrao = d; break
+      case 'prefs': app.prefs = d; break
+      case 'fila': app.fila = d; break
+      case 'atualizacao': app.atualizacao = d; break
+      case 'historico':
+        if (d.nivel !== 'detalhe') {
+          app.historico.push(d)
+          if (app.historico.length > 400) app.historico.splice(0, app.historico.length - 400)
+        }
+        break
+      case 'cartao': upsert(app.cartoes, d); break
+      case 'cartao_saiu':
+      case 'cartao_ignorado':
+      case 'cartao_importando':
+        app.cartoes = app.cartoes.filter((c) => c.id !== d.id)
+        break
+    }
+  }, (ok) => {
+    const voltou = ok && !app.conectado && app.pronto
+    app.conectado = ok
+    if (voltou) carregar()   // o núcleo reiniciou: pega tudo de novo
+  })
+}
+
+let proxToast = 1
+export function toast(msg, tipo = 'info', acao = null, segundos = 5) {
+  const id = proxToast++
+  app.toasts.push({ id, msg, tipo, acao })
+  if (segundos) setTimeout(() => fecharToast(id), segundos * 1000)
+  return id
+}
+export function fecharToast(id) {
+  app.toasts = app.toasts.filter((t) => t.id !== id)
+}
+
+// ---- leituras prontas para as telas
+export const projetoAtivo = () => app.projetos.find((p) => p.id === app.ativo) || null
+export const clipesDe = (pid) =>
+  Object.values(app.clipes).filter((c) => c.projeto === pid).sort((a, b) => (a.criado || 0) - (b.criado || 0))
+export const clipeAtual = () => (app.fila.atual ? app.clipes[app.fila.atual] : null)
+export const ATIVOS = ['copiando', 'na_fila', 'juntando', 'analisando', 'estabilizando', 'aplicando_cor']
+
+export const ESTADOS = {
+  novo: { txt: 'Não iniciado', cor: 'var(--muted)' },
+  copiando: { txt: 'Copiando do cartão', cor: 'var(--azul)' },
+  na_fila: { txt: 'Na fila', cor: 'var(--azul)' },
+  juntando: { txt: 'Juntando partes', cor: 'var(--ciano)' },
+  analisando: { txt: 'Achando decolagem e pouso', cor: 'var(--ciano)' },
+  estabilizando: { txt: 'Estabilizando', cor: 'var(--violeta)' },
+  aplicando_cor: { txt: 'Aplicando cor', cor: 'var(--violeta)' },
+  pronto: { txt: 'Pronto', cor: 'var(--ok)' },
+  desatualizado: { txt: 'Ajustes mudaram', cor: 'var(--aviso)' },
+  erro: { txt: 'Deu erro', cor: 'var(--erro)' },
+  cancelado: { txt: 'Cancelado', cor: 'var(--dim)' },
+}
+
+// "…/Filmes/Gyroflow Auto/Projeto" em vez do caminho inteiro
+export function encurtar(p, partes = 3) {
+  const v = String(p || '').split(/[\\/]/).filter(Boolean)
+  return v.length > partes ? '…/' + v.slice(-partes).join('/') : String(p || '')
+}
+
+export function tempo(s) {
+  s = Math.max(0, Math.round(s || 0))
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60
+  return h ? `${h}h${String(m).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`
+}

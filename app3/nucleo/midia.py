@@ -1,0 +1,207 @@
+"""Arquivos de vídeo: ler informações, copiar com segurança, juntar partes e devolver os metadados."""
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from . import plataforma as P
+from .base import log
+
+FFPROBE = P.tool("ffprobe")
+FFMPEG = P.tool("ffmpeg")
+MP4_MERGE = P.tool("mp4_merge")
+
+RE_GOPRO = re.compile(r"^G([XHL]|OPR|P)(\d{2})?(\d{4})\.MP4$", re.I)   # GX010123 / GH010123 / GOPR0123
+RE_DJI = re.compile(r"^DJI_(\d{14})_(\d{4})_[A-Z]\.MP4$", re.I)
+
+
+def camera_do_nome(nome):
+    if RE_DJI.match(nome):
+        return "DJI"
+    if RE_GOPRO.match(nome):
+        return "GoPro"
+    return "Outra"
+
+
+def ler_info(caminho):
+    """Largura, altura, fps, bitrate, duração (s), início da gravação e se tem áudio."""
+    r = subprocess.run([FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
+                        str(caminho)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    d = json.loads(r.stdout or "{}")
+    v = next((s for s in d.get("streams", []) if s.get("codec_type") == "video" and s.get("codec_name") != "mjpeg"), {})
+    fmt = d.get("format", {})
+    inicio = None
+    ct = fmt.get("tags", {}).get("creation_time")
+    if ct:
+        try:
+            inicio = datetime.fromisoformat(ct.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    num, den = (v.get("r_frame_rate", "0/1").split("/") + ["1"])[:2]
+    den = float(den or 1)
+    return {
+        "largura": int(v.get("width", 0)), "altura": int(v.get("height", 0)),
+        "fps": round(float(num) / den, 3) if den else 0.0,
+        "bitrate": int(v.get("bit_rate") or fmt.get("bit_rate") or 0),
+        "duracao": float(fmt.get("duration") or 0),
+        "inicio": inicio,
+        "audio": any(s.get("codec_type") == "audio" for s in d.get("streams", [])),
+        "pix_fmt": v.get("pix_fmt", ""),
+        "range": v.get("color_range"), "trc": v.get("color_transfer"),
+        "pri": v.get("color_primaries"), "mat": v.get("color_space"),
+        "tags": fmt.get("tags", {}),
+    }
+
+
+def chave_arquivo(p: Path):
+    """Identifica um bruto entre cartões (nome + tamanho)."""
+    return f"{p.name}|{p.stat().st_size}"
+
+
+def tamanho_saida(w, h, prop):
+    """Proporção: recorta o centro sem aumentar a resolução (lados múltiplos de 4)."""
+    if prop in (None, "", "original"):
+        return w, h
+    try:
+        a, b = (float(x) for x in str(prop).split(":"))
+    except ValueError:
+        return w, h
+    r = a / b
+    if w / h > r:
+        w = h * r
+    else:
+        h = w / r
+    return int(w) // 4 * 4, int(h) // 4 * 4
+
+
+def gopro_leitura_ms(caminho: Path):
+    """Tempo de leitura do sensor (rolling shutter) gravado pela GoPro (GPMF 'SROT', ms). Lê só o 'moov'."""
+    try:
+        with open(caminho, "rb") as f:
+            tam = caminho.stat().st_size
+            pos = 0
+            while pos + 8 <= tam:
+                f.seek(pos)
+                cab = f.read(16)
+                n, tipo = struct.unpack(">I4s", cab[:8])
+                h = 8
+                if n == 1:
+                    n, h = struct.unpack(">Q", cab[8:16])[0], 16
+                elif n == 0:
+                    n = tam - pos
+                if n < h:
+                    return None
+                if tipo == b"moov":
+                    if n > 200 * 1024 * 1024:
+                        return None
+                    f.seek(pos + h)
+                    moov = f.read(n - h)
+                    i = moov.find(b"SROT")
+                    if i >= 0 and moov[i + 4:i + 5] == b"f":
+                        v = struct.unpack(">f", moov[i + 8:i + 12])[0]
+                        return float(v) if 1.0 <= v <= 60.0 else None
+                    return None
+                pos += n
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def nome_livre(pasta: Path, p: Path):
+    """Destino em BRUTOS: mesmo nome e tamanho = mesmo arquivo; nome repetido de outro arquivo ganha _2, _3…"""
+    alvo = pasta / p.name
+    tam = p.stat().st_size
+    i = 2
+    while alvo.exists() and alvo.stat().st_size != tam:
+        alvo = pasta / f"{p.stem}_{i}{p.suffix}"
+        i += 1
+    return alvo
+
+
+def copiar(src: Path, dst: Path, progresso=None, cancelado=None):
+    """Copia conferindo o tamanho. Mesmo disco: link instantâneo. Nunca deixa arquivo pela metade."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() and dst.stat().st_size == src.stat().st_size:
+        return dst
+    try:
+        if src.stat().st_dev == dst.parent.stat().st_dev:
+            os.link(src, dst)
+            return dst
+    except OSError:
+        pass
+    tmp = dst.with_name(dst.name + ".part")
+    total = src.stat().st_size
+    feito = 0
+    try:
+        with open(src, "rb") as a, open(tmp, "wb") as b:
+            while True:
+                if cancelado and cancelado():
+                    raise InterruptedError("cópia cancelada")
+                bloco = a.read(16 * 1024 * 1024)
+                if not bloco:
+                    break
+                b.write(bloco)
+                feito += len(bloco)
+                if progresso:
+                    progresso(feito / total * 100 if total else 100)
+        shutil.copystat(src, tmp)
+        if tmp.stat().st_size != total:
+            raise OSError(f"cópia incompleta: {src.name}")
+        os.replace(tmp, dst)
+        return dst
+    except BaseException:
+        tmp.unlink(missing_ok=True)   # cartão tirado no meio: não deixa lixo
+        raise
+
+
+def juntar(partes, destino: Path):
+    """Partes de um mesmo vídeo (capítulos da GoPro / cortes da DJI) viram um arquivo só, sem recodificar."""
+    r = subprocess.run([MP4_MERGE, *map(str, partes), "--out", str(destino)], capture_output=True, text=True,
+                       errors="replace")
+    if r.returncode != 0 or not destino.exists():
+        raise RuntimeError(f"não consegui juntar as partes: {(r.stderr or r.stdout)[-300:]}")
+    return destino
+
+
+_TRC = {"bt709": 1, "smpte170m": 6, "bt2020-10": 14, "smpte2084": 16, "arib-std-b67": 18}
+_PRI = {"bt709": 1, "smpte170m": 6, "bt2020": 9}
+_MAT = {"bt709": 1, "smpte170m": 6, "bt2020nc": 9}
+
+
+def devolver_metadados(saida: Path, original: dict, nome_original: str, datas, codec="H.265/HEVC"):
+    """Remux sem recodificar: tags de cor e da câmera do original + datas do arquivo iguais às do bruto."""
+    fixo = saida.with_name(saida.stem + "_meta.mp4")
+    cmd = [FFMPEG, "-v", "error", "-y", "-i", str(saida), "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+           "-map_metadata", "0", "-movflags", "+faststart+use_metadata_tags"]
+    for k, v in (original.get("tags") or {}).items():
+        if k not in ("major_brand", "minor_version", "compatible_brands", "creation_time"):
+            cmd += ["-metadata", f"{k}={v}"]
+    cmd += ["-metadata", f"original_filename={nome_original}"]
+    bsf = []
+    if original.get("trc") in _TRC:
+        bsf.append(f"transfer_characteristics={_TRC[original['trc']]}")
+    if original.get("pri") in _PRI:
+        bsf.append(f"colour_primaries={_PRI[original['pri']]}")
+    if original.get("mat") in _MAT:
+        bsf.append(f"matrix_coefficients={_MAT[original['mat']]}")
+    if original.get("range") in ("pc", "tv"):
+        bsf.append(f"video_full_range_flag={1 if original['range'] == 'pc' else 0}")
+    if bsf:
+        cmd += ["-bsf:v", ("hevc_metadata" if "265" in codec else "h264_metadata") + "=" + ":".join(bsf)]
+    for flag, val in (("-color_trc", original.get("trc")), ("-color_primaries", original.get("pri")),
+                      ("-colorspace", original.get("mat")), ("-color_range", original.get("range"))):
+        if val and val != "unknown":
+            cmd += [flag, val]
+    cmd.append(str(fixo))
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode == 0 and fixo.exists() and fixo.stat().st_size > saida.stat().st_size * 0.95:
+        os.replace(fixo, saida)
+    else:
+        fixo.unlink(missing_ok=True)
+        log(f"Aviso: não consegui regravar os metadados de {saida.name}; mantive o arquivo do Gyroflow.", "aviso")
+    if datas:
+        P.set_file_dates(saida, datas[0], datas[1])

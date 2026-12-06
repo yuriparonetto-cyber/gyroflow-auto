@@ -1,0 +1,255 @@
+"""Estado único do app: projetos, clipes e os ajustes de cada clipe.
+A prévia, a fila e a interface leem e escrevem só aqui — nunca há duas versões dos ajustes."""
+import copy
+import hashlib
+import json
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import look as LK
+from . import plataforma as P
+from .base import DADOS, eventos, gravar_json, ler_json
+
+PADRAO_ESTAB = {
+    "uniformidade": 60,        # 0..100 (suavização: 0,3 s .. 1,0 s)
+    "velocidade_corte": 50,    # 0..100 (quão rápido o zoom acompanha)
+    "corte_estatico": False,   # um zoom fixo para o vídeo todo
+    "correcao_lente": 100,     # 0..100 (0 = mantém o olho de peixe)
+    "horizonte": False,        # nivelar horizonte
+    "proporcao": "original",   # original | 16:9 | 4:3 | 9:16 | 1:1 | 4:5
+}
+PADRAO_COR = dict(LK.PADRAO, ativa=False)
+PADRAO_CORTE = {"auto": True, "in_ms": None, "out_ms": None}   # in/out à mão vencem o automático
+PADRAO_AJUSTES = {"estab": PADRAO_ESTAB, "cor": PADRAO_COR, "corte": PADRAO_CORTE}
+
+PREFS_PADRAO = {
+    "pasta_destino": str(P.saida_dir()),
+    "gyroflow": "",
+    "modo": "automatico",        # automatico: cartão e arrastar já estabilizam | manual: entram e esperam você exportar
+    "auto_iniciar": True,        # cartão plugado: começa sozinho depois de alguns segundos
+    "segundos_auto": 6,
+    "guardar_brutos": True,      # copia os brutos para <Projeto>/BRUTOS (dá para refazer sem o cartão)
+    "codec": "H.265/HEVC",
+    "interpolacao": "Lanczos4",
+    "audio": True,
+    "gpu": None,
+    "sufixo": "_stabilized",
+    "sufixo_cor": "_COR",
+    "horas_novo_projeto": 10,
+    "dji_tamanho_corte": 3_700_000_000,   # O4: 1º arquivo >= isto e o próximo começa até X s depois = corte
+    "dji_intervalo_max_s": 3.0,
+}
+
+ESTADOS_ATIVOS = ("copiando", "na_fila", "juntando", "analisando", "estabilizando", "aplicando_cor")
+ARQ_PROJETO = ".gyroflowauto.json"   # dentro da pasta do projeto (viaja junto com o HD)
+
+
+def mesclar(base, novo):
+    """Mescla dicionários em profundidade (só as chaves enviadas mudam)."""
+    out = copy.deepcopy(base)
+    for k, v in (novo or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = mesclar(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def completar_ajustes(a):
+    return mesclar(PADRAO_AJUSTES, a or {})
+
+
+def assinatura(ajustes):
+    """O que muda o arquivo final. Se mudar depois de pronto, o clipe fica 'desatualizado'."""
+    a = completar_ajustes(ajustes)
+    cor = a["cor"] if a["cor"].get("ativa") else {"ativa": False}
+    chave = json.dumps({"estab": a["estab"], "cor": cor, "corte": a["corte"]}, sort_keys=True)
+    return hashlib.md5(chave.encode()).hexdigest()[:12]
+
+
+def nome_seguro(nome):
+    return re.sub(r'[/:\\*?"<>|]', "-", (nome or "").strip()) or "Projeto"
+
+
+class Estado:
+    def __init__(self, arquivo=None):
+        self.lock = threading.RLock()
+        self.arquivo = Path(arquivo or DADOS / "estado.json")
+        d = ler_json(self.arquivo, {})
+        self.prefs = mesclar(PREFS_PADRAO, d.get("prefs"))
+        self.padrao = completar_ajustes(d.get("padrao"))
+        self.projetos = {p["id"]: p for p in d.get("projetos", [])}
+        self.ativo = d.get("ativo")
+        self.vistos = d.get("vistos", {})      # chave do bruto -> id do clipe (não importa duas vezes)
+        self.clipes = {}
+        for p in list(self.projetos.values()):
+            self._carregar_projeto(p)
+
+    # ------------------------------------------------------------ persistência
+    def _carregar_projeto(self, p):
+        arq = Path(p["pasta"]) / ARQ_PROJETO
+        d = ler_json(arq, {"clipes": []})
+        p["disponivel"] = Path(p["pasta"]).exists()
+        for c in d.get("clipes", []):
+            c["ajustes"] = completar_ajustes(c.get("ajustes"))
+            if c.get("estado") in ESTADOS_ATIVOS:   # o app fechou no meio: volta para a fila
+                c["estado"] = "na_fila" if c.get("brutos") else "novo"
+            c.pop("progresso", None)
+            self.clipes[c["id"]] = c
+
+    def salvar(self, projeto_id=None):
+        with self.lock:
+            gravar_json(self.arquivo, {
+                "versao": 3, "prefs": self.prefs, "padrao": self.padrao, "ativo": self.ativo,
+                "projetos": [{k: v for k, v in p.items() if k != "disponivel"} for p in self.projetos.values()],
+                "vistos": self.vistos})
+            for pid in ([projeto_id] if projeto_id else list(self.projetos)):
+                p = self.projetos.get(pid)
+                if not p or not Path(p["pasta"]).exists():
+                    continue
+                clipes = [{k: v for k, v in c.items() if k != "progresso" and not k.startswith("_")}
+                          for c in self.clipes.values() if c["projeto"] == pid]
+                gravar_json(Path(p["pasta"]) / ARQ_PROJETO, {"versao": 3, "id": pid, "nome": p["nome"],
+                                                           "clipes": clipes})
+
+    # ------------------------------------------------------------ leitura
+    def foto(self):
+        """Tudo que a interface precisa para desenhar a tela."""
+        with self.lock:
+            return copy.deepcopy({"prefs": self.prefs, "padrao": self.padrao, "ativo": self.ativo,
+                                  "projetos": list(self.projetos.values()),
+                                  "clipes": list(self.clipes.values())})
+
+    def clipe(self, cid):
+        with self.lock:
+            c = self.clipes.get(cid)
+            return copy.deepcopy(c) if c else None
+
+    def projeto(self, pid):
+        with self.lock:
+            p = self.projetos.get(pid)
+            return copy.deepcopy(p) if p else None
+
+    def clipes_do_projeto(self, pid):
+        with self.lock:
+            return [copy.deepcopy(c) for c in self.clipes.values() if c["projeto"] == pid]
+
+    # ------------------------------------------------------------ projetos
+    def criar_projeto(self, nome, pasta=None, ativar=True):
+        nome = nome_seguro(nome)
+        with self.lock:
+            pasta = Path(pasta) if pasta else Path(self.prefs["pasta_destino"]) / nome
+            existente = next((p for p in self.projetos.values() if Path(p["pasta"]) == pasta), None)
+            if existente:
+                p = existente
+            else:
+                pasta.mkdir(parents=True, exist_ok=True)
+                p = {"id": uuid.uuid4().hex[:10], "nome": nome, "pasta": str(pasta), "criado": time.time(),
+                     "disponivel": True}
+                self.projetos[p["id"]] = p
+                self._carregar_projeto(p)   # pasta que já foi de outro computador: traz os clipes
+            if ativar:
+                self.ativo = p["id"]
+            self.salvar(p["id"])
+        eventos.emitir("projeto", copy.deepcopy(p))
+        eventos.emitir("ativo", {"id": self.ativo})
+        return copy.deepcopy(p)
+
+    def ativar(self, pid):
+        with self.lock:
+            if pid in self.projetos:
+                self.ativo = pid
+                self.salvar()
+        eventos.emitir("ativo", {"id": self.ativo})
+
+    # ------------------------------------------------------------ clipes
+    def adicionar_clipe(self, pid, camera, partes, info, chaves=()):
+        with self.lock:
+            nome = Path(partes[0]).stem
+            c = {"id": uuid.uuid4().hex[:12], "projeto": pid, "nome": nome, "camera": camera,
+                 "partes": [str(x) for x in partes], "brutos": [], "info": info, "chaves": list(chaves),
+                 "ajustes": copy.deepcopy(self.padrao), "estado": "novo", "saida": None,
+                 "assinatura_saida": None, "erro": None, "criado": time.time(), "corte_auto": None}
+            self.clipes[c["id"]] = c
+            for k in chaves:
+                self.vistos[k] = c["id"]
+            self.salvar(pid)
+        eventos.emitir("clipe", copy.deepcopy(c))
+        return copy.deepcopy(c)
+
+    def ajustar_clipe(self, cid, parcial):
+        """Muda os ajustes de um clipe (só as chaves enviadas). Pronto + ajuste novo = desatualizado."""
+        with self.lock:
+            c = self.clipes[cid]
+            c["ajustes"] = mesclar(c["ajustes"], parcial)
+            if c["estado"] == "pronto" and c.get("assinatura_saida") != assinatura(c["ajustes"]):
+                c["estado"] = "desatualizado"
+            elif c["estado"] == "desatualizado" and c.get("assinatura_saida") == assinatura(c["ajustes"]):
+                c["estado"] = "pronto"
+            self.salvar(c["projeto"])
+            out = copy.deepcopy(c)
+        eventos.emitir("clipe", out)
+        return out
+
+    def aplicar_a_todos(self, cid, secoes=("estab", "cor", "corte")):
+        """Copia os ajustes de um clipe para todos do mesmo projeto (e para os próximos)."""
+        with self.lock:
+            origem = self.clipes[cid]
+            for c in self.clipes.values():
+                if c["projeto"] == origem["projeto"] and c["id"] != cid:
+                    self.ajustar_clipe(c["id"], {s: copy.deepcopy(origem["ajustes"][s]) for s in secoes
+                                                 if s != "corte"})
+            self.padrao = mesclar(self.padrao, {s: copy.deepcopy(origem["ajustes"][s]) for s in secoes
+                                                if s != "corte"})
+            self.salvar()
+        eventos.emitir("padrao", copy.deepcopy(self.padrao))
+
+    def ajustar_padrao(self, parcial):
+        with self.lock:
+            self.padrao = mesclar(self.padrao, parcial)
+            self.salvar()
+        eventos.emitir("padrao", copy.deepcopy(self.padrao))
+
+    def ajustar_prefs(self, parcial):
+        with self.lock:
+            self.prefs = mesclar(self.prefs, parcial)
+            self.salvar()
+        eventos.emitir("prefs", copy.deepcopy(self.prefs))
+
+    def mudar(self, cid, persistir=True, **campos):
+        """Estado, erro, saída, brutos… de um clipe."""
+        with self.lock:
+            c = self.clipes.get(cid)
+            if not c:
+                return None
+            c.update(campos)
+            if persistir:
+                self.salvar(c["projeto"])
+            out = copy.deepcopy(c)
+        eventos.emitir("clipe", out)
+        return out
+
+    def progresso(self, cid, etapa, pct, eta=0):
+        """Progresso ao vivo (não grava em disco a cada atualização)."""
+        agora = time.monotonic()
+        with self.lock:
+            c = self.clipes.get(cid)
+            if not c:
+                return
+            ant = c.get("progresso") or {}
+            c["progresso"] = {"etapa": etapa, "pct": round(pct, 1), "eta": round(eta)}
+            # no máximo ~4 avisos por segundo por clipe (a interface anima entre eles)
+            if ant.get("etapa") == etapa and pct < 100 and agora - c.get("_ultimo_aviso", 0) < 0.25:
+                return
+            c["_ultimo_aviso"] = agora
+        eventos.emitir("progresso", {"id": cid, "etapa": etapa, "pct": round(pct, 1), "eta": round(eta)})
+
+    def remover_clipe(self, cid):
+        with self.lock:
+            c = self.clipes.pop(cid, None)
+            if c:
+                self.salvar(c["projeto"])
+        eventos.emitir("clipe_removido", {"id": cid})

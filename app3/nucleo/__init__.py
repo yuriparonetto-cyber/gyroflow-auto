@@ -1,0 +1,140 @@
+"""Núcleo do Gyroflow Auto 3: junta estado, fila e cartões, e atende os comandos da interface."""
+import json
+import os
+import threading
+from pathlib import Path
+
+from . import plataforma as P
+from .base import eventos, garantir_pastas, log
+from .estado import Estado
+
+
+class Nucleo:
+    def __init__(self, olhar_cartoes=True, renderizar=None):
+        from .cartao import Cartoes
+        from .fila import Fila
+        garantir_pastas()
+        from . import migrar
+        if migrar.precisa():
+            try:
+                migrar.migrar()
+            except Exception as e:
+                log(f"Não consegui trazer os dados da versão 2 ({e}); começando do zero.", "aviso")
+        self.estado = Estado()
+        self.fila = Fila(self.estado, renderizar=renderizar)
+        self.cartoes = Cartoes(self.estado, self.fila) if olhar_cartoes else None
+        from .visor import Visor
+        self.visor = Visor(self.estado)
+        threading.Thread(target=self._novos_clipes, daemon=True, name="novos").start()
+        from . import gyro as G
+        for c in self.estado.foto()["clipes"]:
+            a = c.get("corte_auto")
+            if a is not None and not G.voo_atual(a):
+                self.estado.mudar(c["id"], corte_auto=None)      # regra antiga: some da linha do tempo
+                if c.get("brutos") and c.get("estado") != "copiando":
+                    self.visor.preparar(c["id"])                 # e é recalculado em segundo plano
+        from .atualizar import Atualizacao
+        from .servidor import VERSAO
+        self.atualizacao = Atualizacao(VERSAO)
+        log("Gyroflow Auto 3 ligado.")
+
+    def _novos_clipes(self):
+        """Clipe novo (já copiado): prepara o vídeo leve e a miniatura em segundo plano."""
+        q = eventos.ouvir()
+        while True:
+            m = q.get()
+            if m["tipo"] == "clipe":
+                c = m["dados"]
+                if c.get("brutos") and c.get("estado") != "copiando" and not c.get("proxy"):
+                    self.visor.preparar(c["id"])
+
+    # ------------------------------------------------------------ leituras (GET /api/<rota>)
+    def consultar(self, rota, q):
+        from .servidor import VERSAO, ultimas_linhas
+        if rota == "foto":
+            f = self.estado.foto()
+            f.update(fila=self.fila.foto(), versao=VERSAO, plataforma="mac" if P.IS_MAC else "windows",
+                     cartoes=list(self.cartoes.pendentes.values()) if self.cartoes else [],
+                     atualizacao=self.atualizacao.nova)
+            return f
+        if rota == "historico":
+            return {"linhas": ultimas_linhas(int((q.get("n") or ["300"])[0]))}
+        if rota == "previa/dados":
+            return self.visor.dados(q["id"][0])
+        if rota == "previa/lut":
+            p = json.loads(q["p"][0]) if q.get("p") else None
+            return self.visor.lut(q["id"][0], p, int((q.get("n") or ["33"])[0])) or {}
+        if rota == "clipe":
+            c = self.estado.clipe((q.get("id") or [""])[0])
+            if not c:
+                raise KeyError("clipe")
+            return c
+        raise KeyError(rota)
+
+    # ------------------------------------------------------------ comandos (POST /api/<rota>)
+    def comando(self, rota, d):
+        e, f = self.estado, self.fila
+        if rota == "projetos/criar":
+            return e.criar_projeto(_texto(d, "nome"), d.get("pasta"))
+        if rota == "projetos/ativar":
+            return e.ativar(d["id"])
+        if rota == "clipes/ajustar":       # vale para o clipe na hora (a interface mostra o aviso)
+            return e.ajustar_clipe(d["id"], d["ajustes"])
+        if rota == "clipes/aplicar_todos":
+            return e.aplicar_a_todos(d["id"], tuple(d.get("secoes") or ("estab", "cor")))
+        if rota == "clipes/estabilizar":   # novo, desatualizado, erro ou cancelado: entra na fila
+            for cid in d["ids"]:
+                if e.clipe(cid):
+                    f.enfileirar(cid)
+            return {"ok": True}
+        if rota == "clipes/cancelar":
+            return f.cancelar(d.get("id"))
+        if rota == "clipes/remover":
+            f.cancelar(d["id"])
+            return e.remover_clipe(d["id"])
+        if rota == "fila/pausar":
+            return f.pausar(bool(d.get("sim", True)))
+        if rota == "fila/mover":
+            return f.mover(d["id"], int(d["posicao"]))
+        if rota == "padrao":
+            return e.ajustar_padrao(d["ajustes"])
+        if rota == "prefs":
+            return e.ajustar_prefs(d["prefs"])
+        if rota == "cartoes/importar":
+            return self.cartoes.importar(d["id"], d.get("projeto"))
+        if rota == "cartoes/refazer":
+            return self.cartoes.refazer(d["id"])
+        if rota == "cartoes/ignorar":
+            return self.cartoes.ignorar(d["id"])
+        if rota == "importar":
+            return self.cartoes.importar_arquivos(d["caminhos"], d.get("projeto"), bool(d.get("copiar")),
+                                                  bool(d.get("iniciar", True)))
+        if rota == "previa/tocar":
+            return self.visor.tocar(d["id"], float(d.get("ini_ms") or 0), int(d.get("largura") or 640))
+        if rota == "previa/parar":
+            return self.visor.parar(d["token"])
+        if rota == "previa/preparar":
+            return self.visor.preparar(d["id"], primeiro=True)
+        if rota == "debug/salvar" and os.environ.get("GFA3_DEBUG_DIR"):   # só testes: grava uma captura do visor
+            import base64
+            dados = d["png"].split(",", 1)[1]
+            alvo = Path(os.environ["GFA3_DEBUG_DIR"]) / Path(d["nome"]).name
+            alvo.write_bytes(base64.b64decode(dados))
+            return {"ok": str(alvo)}
+        if rota == "janela/mostrar":       # o app foi aberto de novo: traz a janela para a frente
+            if getattr(self, "mostrar_janela", None):
+                self.mostrar_janela()
+            return {"ok": True}
+        if rota == "atualizacao/baixar":   # abre o instalador novo no navegador
+            return self.atualizacao.baixar()
+        if rota == "mostrar":              # abre a pasta / mostra o arquivo no Finder ou Explorer
+            P.open_path(Path(d["caminho"]))
+            return {"ok": True}
+        raise KeyError(rota)
+
+
+def _texto(d, k):
+    v = (d.get(k) or "").strip()
+    if not v:
+        raise ValueError(f"falta '{k}'")
+    return v

@@ -1,0 +1,23 @@
+name: Instaladores 3
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Monta, testa e gera o instalador .exe
+        shell: pwsh
+        run: ./build/windows_build3.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows3
+          path: |
+            dist/*.exe
+            dist/prova/

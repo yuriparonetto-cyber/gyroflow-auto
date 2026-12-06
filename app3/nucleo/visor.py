@@ -1,0 +1,303 @@
+"""Visor do editor: proxy leve, miniatura, dados da prévia (lente + giro + zoom) e a reprodução
+renderizada pelo próprio Gyroflow (imagens gravadas uma a uma, tocadas enquanto ele renderiza)."""
+import hashlib
+import json
+import math
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import cor as COR
+from . import gyro as G
+from . import look as LK
+from . import plataforma as P
+from . import previa as PV
+from .base import CACHE, DADOS, eventos, log
+from .midia import FFMPEG, tamanho_saida
+
+PASTA = DADOS / "proxies"
+LARGURA_PROXY = 960
+
+
+def _chave(c, extra=""):
+    f = Path((c.get("brutos") or c.get("partes"))[0])
+    st = f.stat()
+    return hashlib.md5(f"{f}|{st.st_size}|{st.st_mtime}|{extra}".encode()).hexdigest()[:14]
+
+
+class Visor:
+    def __init__(self, estado):
+        self.estado = estado
+        self._fila = []
+        self._lock = threading.Lock()
+        self._acorda = threading.Event()
+        self._sessoes = {}          # reprodução pelo Gyroflow: token -> {...}
+        self._dados = {}            # cache em memória dos dados da prévia
+        PASTA.mkdir(parents=True, exist_ok=True)
+        threading.Thread(target=self._preparar_laco, daemon=True, name="proxies").start()
+        threading.Thread(target=self._vigiar_sessoes, daemon=True, name="sessoes").start()
+        for c in estado.foto()["clipes"]:   # clipes antigos sem miniatura/proxy
+            if not c.get("proxy") or not Path(c["proxy"]).exists():
+                self.preparar(c["id"])
+
+    # ------------------------------------------------------------ proxy + miniatura (em segundo plano)
+    def preparar(self, cid, primeiro=False):
+        with self._lock:
+            if cid in self._fila:
+                self._fila.remove(cid)
+            self._fila.insert(0, cid) if primeiro else self._fila.append(cid)
+        self._acorda.set()
+
+    def _preparar_laco(self):
+        while True:
+            self._acorda.wait(2)
+            self._acorda.clear()
+            while True:
+                with self._lock:
+                    cid = self._fila.pop(0) if self._fila else None
+                if not cid:
+                    break
+                try:
+                    self._preparar(cid)
+                except Exception as e:
+                    log(f"Prévia: não consegui preparar o vídeo leve de um clipe ({e}).", "aviso")
+
+    def _preparar(self, cid):
+        c = self.estado.clipe(cid)
+        if not c:
+            return
+        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
+        if not fontes:
+            return
+        k = _chave(c)
+        mini = PASTA / f"{k}.jpg"
+        prox = PASTA / f"{k}.mp4"
+        if not mini.exists():
+            dur = (c.get("info") or {}).get("duracao") or 4
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-ss", f"{min(dur * 0.3, 8):.2f}", "-i", str(fontes[0]),
+                            "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", str(mini)], capture_output=True)
+            if mini.exists():
+                self.estado.mudar(cid, miniatura=str(mini))
+        if not prox.exists():
+            tmp = prox.with_suffix(".part.mp4")
+            enc = (["-c:v", "h264_videotoolbox", "-b:v", "8M"] if P.IS_MAC else
+                   ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
+            entrada = ["-i", str(fontes[0])] if len(fontes) == 1 else \
+                ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, k)]
+            r = subprocess.run([FFMPEG, "-v", "error", "-y", *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []),
+                                *entrada, "-vf", f"scale={LARGURA_PROXY}:-2:flags=bicubic,format=yuv420p",
+                                "-an", *enc, "-g", "12", "-color_range", "pc", "-movflags", "+faststart", str(tmp)],
+                               capture_output=True)
+            if r.returncode == 0 and tmp.exists():
+                tmp.replace(prox)
+            else:
+                tmp.unlink(missing_ok=True)
+        if prox.exists():
+            self.estado.mudar(cid, proxy=str(prox), miniatura=str(mini) if mini.exists() else None)
+        self._voo(cid, fontes)
+
+    def _voo(self, cid, fontes):
+        """Decolagem e pouso já na prévia (a linha do tempo mostra o mesmo recorte que vai sair no render)."""
+        c = self.estado.clipe(cid)
+        auto = c.get("corte_auto")
+        if G.voo_atual(auto):
+            return
+        try:
+            exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+            src, _ = G.no_alcance(fontes[0], CACHE / f"previa_{cid}")
+            novo = G.achar_voo(G.giro(exe, src, estabilizado=False, acelerometro=True)) or dict(G.SEM_VOO)
+        except Exception as e:
+            log(f"{c['nome']}: não consegui achar a decolagem e o pouso ({e}).", "aviso")
+            return
+        self.estado.mudar(cid, corte_auto=novo)
+
+    def _lista(self, fontes, k):
+        lista = PASTA / f"{k}.txt"
+        lista.write_text("".join(f"file '{str(f).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
+                                 for f in fontes), encoding="utf-8")
+        return str(lista)
+
+    # ------------------------------------------------------------ dados da prévia na placa de vídeo
+    def dados(self, cid):
+        """Lente (tabela ângulo -> raio), giro e zoom de cada quadro, e o tamanho de saída — tudo do Gyroflow,
+        com os ajustes ATUAIS do clipe. ~1 s; fica guardado pelos ajustes."""
+        c = self.estado.clipe(cid)
+        if not c:
+            raise KeyError(cid)
+        estab = c["ajustes"]["estab"]
+        k = _chave(c, json.dumps(estab, sort_keys=True))
+        if k in self._dados:
+            return self._dados[k]
+        arq = PASTA / f"{k}.previa.json"
+        if arq.exists():
+            d = json.loads(arq.read_text(encoding="utf-8"))
+            self._dados[k] = d
+            return d
+        exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+        area = CACHE / f"previa_{cid}"
+        src, _ = G.no_alcance(fontes[0], area)
+        info = c["info"]
+        p, _ = G.preset(estab, self.estado.prefs, info, area, "x.mp4", src)
+        quadros = sorted(G.giro(exe, src, p), key=lambda x: x["frame"])
+        lente = self._lente(exe, src, p)
+        ow, oh = tamanho_saida(info["largura"], info["altura"], estab.get("proporcao", "original"))
+        q = []
+        for x in quadros:
+            o, s = x.get("org_quat"), x.get("stab_quat")
+            if not o or not s:
+                continue
+            r = PV.q_mul(PV.q_conj(o), s)          # correção: estabilizado -> original (referencial da câmera)
+            q.append([round(x["timestamp_ms"], 3), round(r[0], 7), round(r[1], 7), round(-r[2], 7), round(-r[3], 7),
+                      round(x.get("fov_scale") or 1.0, 5)])
+        d = {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
+             "quadros": q, "lente": lente, "proporcao": estab.get("proporcao", "original")}
+        arq.write_text(json.dumps(d), encoding="utf-8")
+        self._dados[k] = d
+        return d
+
+    def _lente(self, exe, src, p):
+        """Perfil da lente como tabela: para cada ângulo (0..θmax), o raio na imagem em pixels da fonte."""
+        nome = f"perfil{uuid.uuid4().hex[:6]}"
+        q = json.loads(json.dumps(p))
+        q["output"]["output_folder"] = P.output_folder_url(src.parent)
+        q["output"]["output_filename"] = nome + ".mp4"
+        proj = src.parent / (nome + ".gyroflow")
+        try:
+            subprocess.run([exe, str(src), "--preset", json.dumps(q), "--export-project", "1"], capture_output=True,
+                           timeout=120)
+            d = json.loads(proj.read_text(encoding="utf-8"))
+        finally:
+            proj.unlink(missing_ok=True)
+        cal = d.get("calibration_data") or {}
+        fp = cal.get("fisheye_params") or {}
+        K, D = fp.get("camera_matrix"), fp.get("distortion_coeffs") or []
+        modelo = cal.get("distortion_model") or "opencv_fisheye"
+        dim = cal.get("calib_dimension") or {}
+        if not K or not dim.get("w"):
+            return None
+        fx, cx, cy = K[0][0], K[0][2], K[1][2]
+        n, tmax = 512, math.radians(89)
+        tab = []
+        if modelo == "gopro" and len(D) >= 3:
+            # GoPro: ângulo = polinômio(raio / (fx·c1)); invertido por busca
+            rr = [i / 20000 for i in range(20001)]
+            th, m = [], 0.0
+            for r in rr:
+                m = max(m, sum(c * r ** i for i, c in enumerate(D)))
+                th.append(m)
+            j = 0
+            for i in range(n):
+                t = tmax * i / (n - 1)
+                while j < len(th) - 1 and th[j + 1] < t:
+                    j += 1
+                if th[-1] < t:
+                    tab.append(None)
+                    continue
+                a = (t - th[j]) / max(1e-12, th[j + 1] - th[j])
+                tab.append((rr[j] + a * (rr[j + 1] - rr[j])) * fx * D[1])
+        elif modelo in ("opencv_fisheye", "") and len(D) >= 4:
+            for i in range(n):
+                t = tmax * i / (n - 1)
+                tab.append(fx * PV._theta_d(t, D[:4]))
+        else:
+            return None
+        ultimo = next((v for v in reversed(tab) if v is not None), 0)
+        tab = [v if v is not None else ultimo * 4 for v in tab]   # fora do alcance da lente: joga para fora da imagem
+        return {"modelo": modelo, "fx": fx, "c": [cx, cy], "calib": [dim["w"], dim["h"]], "theta_max": tmax,
+                "tabela": [round(v, 3) for v in tab]}
+
+    # ------------------------------------------------------------ LUT de cor da prévia
+    def lut(self, cid, params=None, tamanho=33):
+        """LUT (Log da câmera -> imagem pronta) como lista de floats, para a placa de vídeo.
+        Arrastando um controle: 17³ calculado na memória (~30 ms); ao soltar: 33³, igual ao export."""
+        c = self.estado.clipe(cid)
+        if not c:
+            raise KeyError(cid)
+        p = LK.completar(params if params is not None else c["ajustes"]["cor"])
+        conv = COR.lut_camera(c["camera"])
+        if not conv:
+            return None
+        valores = LK.valores_lut(conv, p, COR.LUTS, size=tamanho)
+        return {"n": tamanho, "valores": [round(v, 4) for v in valores]}
+
+    # ------------------------------------------------------------ tocar pelo Gyroflow
+    def tocar(self, cid, ini_ms, largura=640):
+        """Começa o render do próprio Gyroflow a partir de ini_ms, em PNG pequeno; devolve o token."""
+        self.parar_todas()
+        c = self.estado.clipe(cid)
+        if not c:
+            raise KeyError(cid)
+        exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+        area = CACHE / f"previa_{cid}"
+        src, _ = G.no_alcance(fontes[0], area)
+        info = c["info"]
+        token = uuid.uuid4().hex[:10]
+        pasta = CACHE / f"seq_{token}"
+        pasta.mkdir(parents=True, exist_ok=True)
+        fim = min(info["duracao"] * 1000, ini_ms + 180_000)
+        p, _ = G.preset(c["ajustes"]["estab"], self.estado.prefs, info, pasta, "q_%05d.png", src,
+                        trecho=(ini_ms, fim), largura_max=largura)
+        p["output"].update(codec="PNG Sequence", audio=False, interpolation="Bilinear")
+        for k in ("bitrate", "encoder_options", "codec_options"):
+            p["output"].pop(k, None)
+        proc = subprocess.Popen([exe, str(src), "--preset", json.dumps(p), "-f"], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        self._sessoes[token] = {"proc": proc, "pasta": pasta, "lido": 0, "parado": False, "t": time.time(),
+                                "cid": cid}
+        return {"token": token, "fps": info.get("fps") or 30, "ini_ms": ini_ms,
+                "tamanho": [p["output"]["output_width"], p["output"]["output_height"]]}
+
+    def quadro(self, token, n):
+        """Caminho do PNG n (1..) se já estiver pronto; None se ainda não; False se acabou."""
+        s = self._sessoes.get(token)
+        if not s:
+            return False
+        f = s["pasta"] / f"q_{n:05d}.png"
+        vivo = s["proc"].poll() is None
+        pronto = f.exists() and ((s["pasta"] / f"q_{n + 1:05d}.png").exists() or not vivo)
+        s["lido"] = max(s["lido"], n)
+        s["t"] = time.time()
+        if pronto:
+            return f
+        return None if vivo else False
+
+    def parar(self, token):
+        s = self._sessoes.pop(token, None)
+        if s:
+            if s["proc"].poll() is None:
+                P.suspend(s["proc"], False)
+                s["proc"].kill()
+            shutil.rmtree(s["pasta"], ignore_errors=True)
+
+    def parar_todas(self):
+        for t in list(self._sessoes):
+            self.parar(t)
+
+    def _vigiar_sessoes(self):
+        """Apaga o que já foi mostrado e segura o Gyroflow se ele correr demais na frente (disco)."""
+        while True:
+            time.sleep(0.25)
+            for token, s in list(self._sessoes.items()):
+                if time.time() - s["t"] > 20:      # a interface parou de pedir: encerra
+                    self.parar(token)
+                    continue
+                lido = s["lido"]
+                for f in list(s["pasta"].glob("q_*.png"))[:400]:
+                    try:
+                        if int(f.stem[2:]) < lido - 4:
+                            f.unlink(missing_ok=True)
+                    except ValueError:
+                        pass
+                vivo = s["proc"].poll() is None
+                adiante = (s["pasta"] / f"q_{lido + 240:05d}.png").exists()
+                if vivo and adiante and not s["parado"]:
+                    P.suspend(s["proc"], True)
+                    s["parado"] = True
+                elif s["parado"] and not (s["pasta"] / f"q_{lido + 120:05d}.png").exists():
+                    P.suspend(s["proc"], False)
+                    s["parado"] = False
