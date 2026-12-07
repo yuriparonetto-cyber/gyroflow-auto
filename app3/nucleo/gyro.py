@@ -125,7 +125,7 @@ def renderizar(exe, src: Path, p: dict, params: dict, duracao_s, progresso=None,
     # relógio que não anda com o Mac dormindo: bloquear/fechar a tampa não conta como Gyroflow lento
     t0 = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                            **P.popen_group_kwargs())
+                            **P.popen_group_kwargs(), **P.escondido())
     estado = {"pausa": 0.0, "travou": False, "erro": None, "ultima": "", "visto": time.monotonic()}
     fim = threading.Event()
 
@@ -184,7 +184,7 @@ def giro(exe, src_no_alcance: Path, p=None, estabilizado=True, timeout=300, acel
     v = "true" if estabilizado else "false"
     cmd += ["--export-metadata", f"3:{saida}", "--export-metadata-fields", CAMPOS_GIRO % ("true" if acelerometro else "false", v, v)]
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, **P.escondido())
         if not saida.exists():
             raise RuntimeError("o Gyroflow não devolveu o giro deste vídeo"
                                + (f" ({r.stderr.decode(errors='ignore').strip().splitlines()[-1][:160]})" if r.stderr.strip() else ""))
@@ -202,7 +202,7 @@ def lente(exe, src_no_alcance: Path, p: dict):
     proj = src_no_alcance.parent / (nome + ".gyroflow")
     try:
         subprocess.run([exe, str(src_no_alcance), "--preset", json.dumps(q), "--export-project", "1"],
-                       capture_output=True, timeout=300)
+                       capture_output=True, timeout=300, **P.escondido())
         d = PV.carregar_projeto(proj)
         cal = d.get("calibration_data") or {}
         return {"perfil": PV.lente_do_projeto(d), "leitura_ms": (d.get("stabilization") or {}).get("frame_readout_time")

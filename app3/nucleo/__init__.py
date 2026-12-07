@@ -99,7 +99,10 @@ class Nucleo:
         if rota == "padrao":
             return e.ajustar_padrao(d["ajustes"])
         if rota == "prefs":
-            return e.ajustar_prefs(d["prefs"])
+            r = e.ajustar_prefs(d["prefs"])
+            if "gyroflow" in d["prefs"]:      # trocaram o Gyroflow: refaz o que tinha falhado por causa dele
+                self.visor.tentar_de_novo()
+            return r
         if rota == "cartoes/importar":
             return self.cartoes.importar(d["id"], d.get("projeto"))
         if rota == "cartoes/refazer":

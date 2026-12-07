@@ -35,10 +35,13 @@
   $effect(() => { razao; requestAnimationFrame(() => desenhar()) })
 
   // ---- abriu o clipe: garante vídeo leve e decolagem/pouso calculados (primeiro da fila)
+  // (só quando troca de clipe ou quando passa a faltar algo: pedir a cada mudança do clipe virava um laço
+  //  sem fim se o cálculo falhasse — ex.: Gyroflow não encontrado)
+  const idClipe = $derived(clipe.id)
+  const faltaPreparar = $derived(clipe.corte_auto == null || !clipe.proxy)
   $effect(() => {
-    const c = clipe
-    if (c.corte_auto == null || !c.proxy)
-      post('previa/preparar', { id: c.id }).catch(() => {})
+    if (faltaPreparar)
+      post('previa/preparar', { id: idClipe }).catch(() => {})
   })
 
   // ---- dados da prévia: recarrega quando a estabilização do clipe muda

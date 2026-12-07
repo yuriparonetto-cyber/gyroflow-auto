@@ -24,15 +24,34 @@ def garantir_pastas():
 
 
 _log_lock = threading.Lock()
+HISTORICO_MAX = 5_000_000   # bytes; passou disso, o arquivo vira historico.antigo.log e começa outro
+_log_n = [0]
+
+
+def _mostrar(linha):
+    """Escreve na saída do programa sem nunca derrubar quem chamou: no Windows a saída é cp1252 e não aceita
+    todo caractere (uma seta "→" já fez um vídeo pronto aparecer como erro), e pode nem existir saída."""
+    try:
+        print(linha, flush=True)
+    except UnicodeError:
+        try:
+            print(linha.encode("ascii", "replace").decode("ascii"), flush=True)
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 
 def log(msg, nivel="info"):
     """Histórico detalhado (arquivo) + evento para a interface."""
     linha = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
     with _log_lock:
-        print(linha, flush=True)
+        _mostrar(linha)
         try:
             HISTORICO.parent.mkdir(parents=True, exist_ok=True)
+            _log_n[0] += 1
+            if _log_n[0] % 200 == 1 and HISTORICO.exists() and HISTORICO.stat().st_size > HISTORICO_MAX:
+                os.replace(HISTORICO, HISTORICO.with_name("historico.antigo.log"))
             with open(HISTORICO, "a", encoding="utf-8") as f:
                 f.write(linha + "\n")
         except OSError:

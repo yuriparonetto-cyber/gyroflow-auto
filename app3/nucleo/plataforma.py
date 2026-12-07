@@ -33,11 +33,70 @@ if IS_WIN:
     _NOWIN = 0x08000000  # CREATE_NO_WINDOW
     _orig_popen_init = subprocess.Popen.__init__
 
+    _GRUPO = [None]   # None = ainda não criado; False = não deu para criar; senão (kernel32, handle)
+
+    def _grupo():
+        """Grupo do Windows (job) que encerra os programas auxiliares (ffmpeg, Gyroflow) junto com o app, mesmo
+        se o app for fechado à força. Sem isso, fechar o app no meio do vídeo leve deixava um ffmpeg órfão
+        usando 100% do processador por minutos e escrevendo no mesmo arquivo que o app reaberto."""
+        if _GRUPO[0] is None:
+            _GRUPO[0] = False
+            try:
+                import ctypes
+                from ctypes import wintypes
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.CreateJobObjectW.restype = wintypes.HANDLE
+                k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+                k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+                k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+
+                class _Basico(ctypes.Structure):
+                    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                                ("SchedulingClass", wintypes.DWORD)]
+
+                class _Io(ctypes.Structure):
+                    _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rt", "wt", "ot")]
+
+                class _Estendido(ctypes.Structure):
+                    _fields_ = [("Basico", _Basico), ("Io", _Io), ("ProcessMemoryLimit", ctypes.c_size_t),
+                                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+                h = k32.CreateJobObjectW(None, None)
+                info = _Estendido()
+                info.Basico.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if h and k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                    _GRUPO[0] = (k32, h)          # o handle fica aberto enquanto o app viver
+            except Exception:
+                pass
+        return _GRUPO[0]
+
     def _popen_init(self, *a, **k):
         k.setdefault("creationflags", _NOWIN)
         _orig_popen_init(self, *a, **k)
+        try:
+            g = _grupo()
+            if g:
+                g[0].AssignProcessToJobObject(g[1], int(self._handle))
+        except Exception:
+            pass
 
     subprocess.Popen.__init__ = _popen_init
+
+
+def escondido():
+    """Para chamar o Gyroflow no Windows: ele abre um console próprio quando quem chama não tem console (o app
+    roda em pythonw), mesmo com CREATE_NO_WINDOW. Com este STARTUPINFO o console nasce oculto.
+    Uso: subprocess.Popen(cmd, ..., **P.escondido())"""
+    if not IS_WIN:
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0   # SW_HIDE
+    return {"startupinfo": si}
 
 
 def tool(name):
@@ -135,15 +194,46 @@ def gyroflow_candidates():
                             pass
         except Exception:
             pass
-        # Microsoft Store: atalho de execução em WindowsApps
+        # Microsoft Store: atalho de execução em WindowsApps (nem todo pacote cria)…
         wa = Path(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
         c += [wa / "gyroflow.exe", wa / "Gyroflow.exe"]
         try:
             c += sorted(wa.glob("*[Gg]yroflow*/[Gg]yroflow.exe"))
         except Exception:
             pass
+        # …e a pasta do pacote da loja (C:\Program Files\WindowsApps\<pacote>), que o Windows guarda no registro.
+        # Essa pasta não dá para listar nem escolher pelo seletor de arquivos, mas o Gyroflow.exe roda direto dela.
+        c += _gyroflow_da_loja()
         return c
     return []
+
+
+def _gyroflow_da_loja():
+    """Gyroflow instalado pela Microsoft Store (mais novo primeiro). [] se não houver."""
+    achados = []
+    try:
+        import winreg
+        base = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base)
+        for i in range(winreg.QueryInfoKey(k)[0]):
+            try:
+                nome = winreg.EnumKey(k, i)
+                if "gyroflow" not in nome.lower():
+                    continue
+                raiz = winreg.QueryValueEx(winreg.OpenKey(k, nome), "PackageRootFolder")[0]
+                if raiz:
+                    achados.append(Path(raiz, "Gyroflow.exe"))
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return sorted(achados, key=lambda x: _versao_no_nome(x.parent.name), reverse=True)
+
+
+def _versao_no_nome(nome):
+    """'29160AdrianRoss.Gyroflow_1.71.2961.0_arm64__q81…' -> (1, 71, 2961, 0)"""
+    m = re.search(r"_(\d+(?:\.\d+)+)_", nome)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
 
 
 def find_gyroflow(cfg):
@@ -334,6 +424,12 @@ def manter_acordado(segundos=90):
 
 def popen_group_kwargs():
     return {} if IS_WIN else {"start_new_session": True}
+
+
+def prioridade_baixa():
+    """Para trabalho de fundo (vídeo leve da prévia): no Windows roda abaixo da prioridade normal, para não
+    travar a máquina nem disputar com a estabilização. Uso: subprocess.Popen(cmd, ..., **P.prioridade_baixa())"""
+    return {"creationflags": 0x08000000 | 0x00004000} if IS_WIN else {}   # CREATE_NO_WINDOW | BELOW_NORMAL
 
 
 class SingleInstance:

@@ -20,6 +20,9 @@ from .midia import FFMPEG, tamanho_saida
 
 PASTA = DADOS / "proxies"
 LARGURA_PROXY = 960
+VOO_DE_NOVO_S = 60     # decolagem/pouso falhou: só tenta de novo depois disso (ou se trocarem o Gyroflow nos ajustes)
+RENDERIZANDO = {"juntando", "analisando", "estabilizando", "aplicando_cor"}   # a fila está usando a máquina
+SEM_GYROFLOW = "o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app"
 
 
 def _chave(c, extra=""):
@@ -36,6 +39,7 @@ class Visor:
         self._acorda = threading.Event()
         self._sessoes = {}          # reprodução pelo Gyroflow: token -> {...}
         self._dados = {}            # cache em memória dos dados da prévia
+        self._voo_falhou = {}       # clipe -> {"t", "msg", "pref"}: não insistir no que acabou de falhar
         PASTA.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._preparar_laco, daemon=True, name="proxies").start()
         threading.Thread(target=self._vigiar_sessoes, daemon=True, name="sessoes").start()
@@ -87,17 +91,39 @@ class Visor:
                    ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
             entrada = ["-i", str(fontes[0])] if len(fontes) == 1 else \
                 ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, k)]
-            r = subprocess.run([FFMPEG, "-v", "error", "-y", *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []),
-                                *entrada, "-vf", f"scale={LARGURA_PROXY}:-2:flags=bicubic,format=yuv420p",
-                                "-an", *enc, "-g", "12", "-color_range", "pc", "-movflags", "+faststart", str(tmp)],
-                               capture_output=True)
-            if r.returncode == 0 and tmp.exists():
+            rc = self._rodar_leve([FFMPEG, "-v", "error", "-y", *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []),
+                                   *entrada, "-vf", f"scale={LARGURA_PROXY}:-2:flags=bicubic,format=yuv420p",
+                                   "-an", *enc, "-g", "12", "-color_range", "pc", "-movflags", "+faststart", str(tmp)])
+            if rc == 0 and tmp.exists():
                 tmp.replace(prox)
             else:
                 tmp.unlink(missing_ok=True)
         if prox.exists():
-            self.estado.mudar(cid, proxy=str(prox), miniatura=str(mini) if mini.exists() else None)
+            novo = {"proxy": str(prox), "miniatura": str(mini) if mini.exists() else None}
+            atual = self.estado.clipe(cid) or {}
+            if any(atual.get(k) != v for k, v in novo.items()):   # sem mudança, sem aviso: a interface pede de
+                self.estado.mudar(cid, **novo)                     # novo a cada aviso e isso virava um laço
         self._voo(cid, fontes)
+
+    def _rodar_leve(self, cmd):
+        """Roda o ffmpeg do vídeo leve sem disputar a máquina com a estabilização: enquanto a fila estiver
+        trabalhando ele fica congelado e continua de onde parou quando ela terminar. (No Windows de teste, um take
+        de 6 s que exportava em 51 s passou de 20 min com o vídeo leve de outro clipe rodando junto.)
+        Devolve o código de saída do ffmpeg."""
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                **P.popen_group_kwargs(), **P.prioridade_baixa())
+        parado = False
+        try:
+            while proc.poll() is None:
+                ocupada = any(c.get("estado") in RENDERIZANDO for c in self.estado.foto()["clipes"])
+                if ocupada != parado and P.suspend(proc, ocupada):
+                    parado = ocupada
+                time.sleep(0.5)
+        finally:
+            if proc.poll() is None:      # saiu por erro no meio: não deixa o ffmpeg congelado para sempre
+                P.suspend(proc, False)
+                proc.kill()
+        return proc.returncode
 
     def _voo(self, cid, fontes):
         """Decolagem e pouso já na prévia (a linha do tempo mostra o mesmo recorte que vai sair no render)."""
@@ -105,14 +131,35 @@ class Visor:
         auto = c.get("corte_auto")
         if G.voo_atual(auto):
             return
+        pref = self.estado.prefs.get("gyroflow") or ""
+        falha = self._voo_falhou.get(cid)
+        if falha and falha["pref"] == pref and time.monotonic() - falha["t"] < VOO_DE_NOVO_S:
+            return   # acabou de falhar do mesmo jeito: não insiste nem enche o histórico
         try:
-            exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+            exe = self._exe()
             src, _ = G.no_alcance(fontes[0], CACHE / f"previa_{cid}")
             novo = G.achar_voo(G.giro(exe, src, estabilizado=False, acelerometro=True)) or dict(G.SEM_VOO)
         except Exception as e:
-            log(f"{c['nome']}: não consegui achar a decolagem e o pouso ({e}).", "aviso")
+            if not falha or falha["msg"] != str(e):   # a mesma falha só entra uma vez no histórico
+                log(f"{c['nome']}: não consegui achar a decolagem e o pouso ({e}).", "aviso")
+            self._voo_falhou[cid] = {"t": time.monotonic(), "msg": str(e), "pref": pref}
             return
+        self._voo_falhou.pop(cid, None)
         self.estado.mudar(cid, corte_auto=novo)
+
+    def _exe(self):
+        """Caminho do Gyroflow, ou um erro que a pessoa entende (em vez de um erro interno do Python)."""
+        exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+        if not exe or not Path(exe).exists():
+            raise RuntimeError(SEM_GYROFLOW)
+        return exe
+
+    def tentar_de_novo(self):
+        """Trocaram o Gyroflow nos ajustes: o que tinha falhado por causa dele é calculado de novo."""
+        falhos, self._voo_falhou = list(self._voo_falhou), {}
+        for cid in falhos:
+            if self.estado.clipe(cid):
+                self.preparar(cid)
 
     def _lista(self, fontes, k):
         lista = PASTA / f"{k}.txt"
@@ -136,7 +183,7 @@ class Visor:
             d = json.loads(arq.read_text(encoding="utf-8"))
             self._dados[k] = d
             return d
-        exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+        exe = self._exe()
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
         area = CACHE / f"previa_{cid}"
         src, _ = G.no_alcance(fontes[0], area)
@@ -168,7 +215,7 @@ class Visor:
         proj = src.parent / (nome + ".gyroflow")
         try:
             subprocess.run([exe, str(src), "--preset", json.dumps(q), "--export-project", "1"], capture_output=True,
-                           timeout=120)
+                           timeout=120, **P.escondido())
             d = json.loads(proj.read_text(encoding="utf-8"))
         finally:
             proj.unlink(missing_ok=True)
@@ -231,7 +278,7 @@ class Visor:
         c = self.estado.clipe(cid)
         if not c:
             raise KeyError(cid)
-        exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
+        exe = self._exe()
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
         area = CACHE / f"previa_{cid}"
         src, _ = G.no_alcance(fontes[0], area)
@@ -246,7 +293,7 @@ class Visor:
         for k in ("bitrate", "encoder_options", "codec_options"):
             p["output"].pop(k, None)
         proc = subprocess.Popen([exe, str(src), "--preset", json.dumps(p), "-f"], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.DEVNULL, **P.escondido())
         self._sessoes[token] = {"proc": proc, "pasta": pasta, "lido": 0, "parado": False, "t": time.time(),
                                 "cid": cid}
         return {"token": token, "fps": info.get("fps") or 30, "ini_ms": ini_ms,

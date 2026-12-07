@@ -251,6 +251,111 @@ class TestVooReal(unittest.TestCase):
             self.assertAlmostEqual(r["pousou_ms"] / 1000, pou, delta=1.5, msg=n)
 
 
+class TestWindows(unittest.TestCase):
+    """Defeitos achados no teste em Windows de 07/12/2026 (3.0.0)."""
+
+    def test_registro_nao_quebra_com_saida_cp1252(self):
+        # a saída do app no Windows é cp1252, sem a seta: o log("… pronto → arquivo") derrubava o fim do render
+        import io
+        from nucleo import base
+        antes = sys.stdout
+        sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        try:
+            base.log("GX010001: pronto → GX010001_stabilized.mp4")
+            sys.stdout = None                     # pythonw pode nem ter saída
+            base.log("GX010001: corte automático 0:02 → 0:09")
+        finally:
+            sys.stdout = antes
+        self.assertIn("pronto → GX010001_stabilized.mp4", base.HISTORICO.read_text(encoding="utf-8"))
+
+    def test_historico_tem_limite_de_tamanho(self):
+        from nucleo import base
+        antes = base.HISTORICO_MAX
+        base.HISTORICO_MAX = 2000
+        try:
+            for i in range(450):
+                base.log(f"linha de teste {i} " + "x" * 40)
+        finally:
+            base.HISTORICO_MAX = antes
+        self.assertTrue(base.HISTORICO.with_name("historico.antigo.log").exists())
+        self.assertLess(base.HISTORICO.stat().st_size, 450 * 80)
+
+    def test_versao_do_pacote_da_loja(self):
+        v = P._versao_no_nome
+        self.assertEqual(v("29160AdrianRoss.Gyroflow_1.71.2961.0_arm64__q81n4e8pq4bra"), (1, 71, 2961, 0))
+        self.assertGreater(v("X.Gyroflow_1.71.2961.0_x64__q"), v("X.Gyroflow_1.9.0.0_x64__q"))
+        self.assertEqual(v("sem versao"), ())
+        self.assertEqual(P._gyroflow_da_loja() if not P.IS_WIN else [], [])   # fora do Windows: nada, sem erro
+
+    def test_console_oculto_so_no_windows(self):
+        k = P.escondido()
+        self.assertEqual(set(k), {"startupinfo"} if P.IS_WIN else set())
+
+    def test_previa_sem_gyroflow_nao_entra_em_laco(self):
+        # sem Gyroflow, a decolagem/pouso falha: tem que avisar UMA vez, com mensagem clara, e não mexer no clipe
+        # (cada mudança do clipe fazia a interface pedir de novo: 11.548 linhas iguais em 4 minutos)
+        from nucleo import base
+        from nucleo.visor import Visor
+        pasta = Path(tempfile.mkdtemp(dir=TMP))
+        estado = Estado(pasta / "estado.json")
+        estado.prefs["pasta_destino"] = str(pasta / "saida")
+        proj = estado.criar_projeto("Laco")
+        bruto = video_teste(pasta / "GX010009.MP4", seg=1)
+        c = estado.adicionar_clipe(proj["id"], "GoPro", [bruto], ler_info(bruto))
+        estado.mudar(c["id"], brutos=[str(bruto)])
+        antes_g = G.gyroflow
+        G.gyroflow = lambda *a, **k: None
+        q = base.eventos.ouvir()
+        try:
+            visor = Visor(estado)                 # já põe o clipe na fila: faz o vídeo leve e tenta o voo (falha)
+            self.assertTrue(esperar(lambda: c["id"] in visor._voo_falhou, 30))
+            time.sleep(0.3)
+            while not q.empty():
+                q.get()
+            for _ in range(30):                   # a interface pedindo de novo
+                visor._preparar(c["id"])
+            avisos = []
+            while not q.empty():
+                avisos.append(q.get())
+        finally:
+            G.gyroflow = antes_g
+        self.assertEqual([m["tipo"] for m in avisos], [], "pedir de novo não pode gerar aviso nem mudança")
+        linhas = [x for x in base.HISTORICO.read_text(encoding="utf-8").splitlines() if "GX010009" in x]
+        self.assertEqual(len(linhas), 1, linhas)
+        self.assertIn("Gyroflow não foi encontrado", linhas[0])
+        self.assertNotIn("NoneType", linhas[0])
+        # trocaram o Gyroflow nos ajustes: tenta de novo
+        visor.tentar_de_novo()
+        self.assertEqual(visor._voo_falhou, {})
+
+    def test_video_leve_espera_a_estabilizacao(self):
+        # o ffmpeg do vídeo leve não pode disputar a máquina com o render: fica congelado enquanto a fila trabalha
+        from nucleo.visor import Visor
+        pasta = Path(tempfile.mkdtemp(dir=TMP))
+        estado = Estado(pasta / "estado.json")
+        estado.prefs["pasta_destino"] = str(pasta / "saida")
+        proj = estado.criar_projeto("Espera")
+        bruto = video_teste(pasta / "GX010010.MP4", seg=1)
+        c = estado.adicionar_clipe(proj["id"], "GoPro", [bruto], ler_info(bruto))
+        visor = Visor.__new__(Visor)          # só o que o _rodar_leve usa (sem ligar as filas de fundo)
+        visor.estado = estado
+        cmd = [sys.executable, "-c", "import time; time.sleep(0.6)"]
+        t = time.monotonic()
+        self.assertEqual(visor._rodar_leve(cmd), 0)             # fila parada: roda direto
+        self.assertLess(time.monotonic() - t, 5)
+        estado.mudar(c["id"], estado="estabilizando")
+        fim = {}
+        th = threading.Thread(target=lambda: fim.update(rc=visor._rodar_leve(cmd), t=time.monotonic()))
+        t = time.monotonic()
+        th.start()
+        time.sleep(3)
+        self.assertNotIn("rc", fim, "com a fila trabalhando o vídeo leve tem que ficar congelado")
+        estado.mudar(c["id"], estado="pronto")
+        th.join(15)
+        self.assertEqual(fim.get("rc"), 0)
+        self.assertGreater(fim["t"] - t, 3)
+
+
 class TestTravou(unittest.TestCase):
     def test_gyroflow_calado_e_encerrado(self):
         import tempfile, stat
