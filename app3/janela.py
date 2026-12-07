@@ -6,7 +6,28 @@ import sys
 import webview
 from webview.dom import DOMEventHandler
 
-ESTADO = {"janela": None, "saindo": False, "ocupado": lambda: False}
+ESTADO = {"janela": None, "saindo": False, "ocupado": lambda: False, "ao_sair": None}
+
+# Textos do menu e do aviso de saída no Mac (o padrão do pywebview é em inglês)
+TEXTOS = {
+    "global.quit": "Sair",
+    "global.cancel": "Continuar estabilizando",
+    "global.quitConfirmation": "Ainda há vídeos sendo estabilizados. Se sair agora, o que está em andamento para "
+                               "e recomeça do início quando você abrir o Gyroflow Auto de novo.",
+    "cocoa.menu.about": "Sobre o",
+    "cocoa.menu.services": "Serviços",
+    "cocoa.menu.view": "Visualizar",
+    "cocoa.menu.edit": "Editar",
+    "cocoa.menu.hide": "Ocultar",
+    "cocoa.menu.hideOthers": "Ocultar Outros",
+    "cocoa.menu.showAll": "Mostrar Tudo",
+    "cocoa.menu.quit": "Sair do",
+    "cocoa.menu.fullscreen": "Tela Cheia",
+    "cocoa.menu.cut": "Recortar",
+    "cocoa.menu.copy": "Copiar",
+    "cocoa.menu.paste": "Colar",
+    "cocoa.menu.selectAll": "Selecionar Tudo",
+}
 
 
 class Api:
@@ -37,6 +58,46 @@ def mostrar():
         j.restore()
 
 
+def _pediu_para_sair():
+    """Mac: o fechamento veio do Sair (menu, ⌘Q, Dock, desligar o Mac) e não do botão vermelho da janela?
+    O pywebview chama o mesmo aviso nos dois casos; quem chamou aparece na pilha."""
+    f = sys._getframe(1)
+    while f:
+        if f.f_code.co_name == "applicationShouldTerminate_":
+            return True
+        f = f.f_back
+    return False
+
+
+def _preparar_mac():
+    """Mac: clicar no ícone do Dock traz de volta a janela escondida, e ao sair de verdade o app desliga o que
+    abriu (Gyroflow, ffmpeg), em vez de deixar rodando sem dono."""
+    try:
+        import objc
+        from Foundation import NSNotificationCenter
+        from webview.platforms import cocoa
+
+        def reabrir(self, app, tem_janela):
+            mostrar()
+            return True
+
+        tipo = objc._C_NSBOOL + b"@:@" + objc._C_NSBOOL
+        objc.classAddMethods(cocoa.BrowserView.AppDelegate, [
+            objc.selector(reabrir, selector=b"applicationShouldHandleReopen:hasVisibleWindows:", signature=tipo)])
+
+        def terminando(_nota):
+            if ESTADO["ao_sair"]:
+                try:
+                    ESTADO["ao_sair"]()
+                except Exception:
+                    pass
+
+        ESTADO["_obs"] = NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+            "NSApplicationWillTerminateNotification", None, None, terminando)
+    except Exception:
+        pass
+
+
 def _tamanho():
     """Janela confortável para a tela onde abre (o CSS se adapta ao resto)."""
     try:
@@ -63,8 +124,10 @@ def _icone_windows(j):
 def abrir(url):
     largura, altura = _tamanho()
     j = webview.create_window("Gyroflow Auto", url, width=largura, height=altura, min_size=(980, 640),
-                              background_color="#090c12", js_api=Api(), text_select=False)
+                              background_color="#090c12", js_api=Api(), text_select=False, localization=TEXTOS)
     ESTADO["janela"] = j
+    if sys.platform == "darwin":
+        _preparar_mac()
 
     def soltou(e):
         """Arquivos soltos na janela: a interface decide pela zona onde caíram."""
@@ -89,7 +152,11 @@ def abrir(url):
             j.evaluate_js("window.gfaAviso && window.gfaAviso('Ainda estabilizando: o app ficou minimizado na barra de tarefas. "
                           "Para fechar de vez, cancele a fila antes.')")
             return False
-        # Mac: fechar a janela só esconde, os vídeos continuam estabilizando (sair = menu Sair / ⌘Q)
+        if _pediu_para_sair():
+            # Mac: Sair (menu, ⌘Q, Dock) fecha de verdade; com vídeo estabilizando, pergunta antes
+            j.confirm_close = bool(ESTADO["ocupado"]())
+            return True
+        # Mac: o botão vermelho só esconde a janela, os vídeos continuam estabilizando (o Dock traz de volta)
         j.hide()
         return False
 

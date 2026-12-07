@@ -113,6 +113,7 @@ def main():
     nucleo.mostrar_janela = janela.mostrar
     ativos = {"copiando", "na_fila", "juntando", "analisando", "estabilizando", "aplicando_cor"}
     janela.ESTADO["ocupado"] = lambda: any(c.get("estado") in ativos for c in nucleo.estado.foto()["clipes"])
+    janela.ESTADO["ao_sair"] = P.encerrar_filhos
     janela.abrir(srv.url)
 
 

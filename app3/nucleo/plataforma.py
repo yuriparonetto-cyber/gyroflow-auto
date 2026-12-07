@@ -385,6 +385,38 @@ def kill_tree(proc):
         proc.kill()
 
 
+def encerrar_filhos():
+    """Ao sair do app: mata tudo que ele abriu e ainda está rodando (Gyroflow, ffmpeg, corgpu), inclusive o que
+    estava pausado. No Windows o grupo (job) já faz isso. Devolve quantos processos encerrou."""
+    if IS_WIN:
+        return 0
+    import signal
+    try:
+        saida = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return 0
+    filhos = {}
+    for linha in saida.split("\n"):
+        try:
+            pid, pai = (int(x) for x in linha.split())
+        except ValueError:
+            continue
+        filhos.setdefault(pai, []).append(pid)
+    alvos, pilha = [], [os.getpid()]
+    while pilha:
+        for f in filhos.get(pilha.pop(), []):
+            alvos.append(f)
+            pilha.append(f)
+    n = 0
+    for pid in alvos:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            n += 1
+        except OSError:
+            pass
+    return n
+
+
 def suspend(proc, pausar=True):
     """Congela (pausar=True) ou continua o processo do render, sem perder o progresso."""
     try:
