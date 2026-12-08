@@ -14,8 +14,8 @@ import uuid
 from pathlib import Path
 
 from . import plataforma as P
-from .base import log
-from .midia import FFMPEG, FFPROBE
+from .base import DADOS, log
+from .midia import FFMPEG, FFPROBE, ler_info
 
 PLAYER = Path("/Applications/GoPro Player.app")
 PASTAS_LATERAL = ("Filmes", "Movies")     # onde o Player grava (pasta Filmes do usuário); depois o app move
@@ -316,6 +316,102 @@ def proporcao_player(prop, largura, altura):
     return "Padrão"
 
 
+# "Taxa de bits" do Player: um deslizante de 1 a 100, sem número. Medido em 08/12/2026 (HERO12 5.3K 8:7,
+# 29,97 fps, HEVC 10 bits): bits por pixel por quadro em cada posição; entre os pontos vale a reta.
+TAXA_PLAYER = ((1, 0.0132), (25, 0.0327), (50, 0.0699), (75, 0.1238), (100, 0.1878))
+ARQ_TAXA = DADOS / "hsp_taxa.json"     # correção aprendida por formato (o que saiu ÷ o que a tabela previa)
+_TAXA = threading.Lock()
+
+
+def _formato(largura, altura, fps):
+    return f"{int(largura)}x{int(altura)}@{round(float(fps or 30))}"
+
+
+def fator_taxa(largura, altura, fps):
+    try:
+        f = float(json.loads(ARQ_TAXA.read_text(encoding="utf-8")).get(_formato(largura, altura, fps), 1.0))
+        return min(max(f, 0.4), 2.5)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 1.0
+
+
+def taxa_da_posicao(pos, largura, altura, fps, fator=1.0):
+    """Mbps que o Player entrega nessa posição do deslizante, para esse tamanho de vídeo."""
+    pts = TAXA_PLAYER
+    pos = min(max(float(pos), pts[0][0]), pts[-1][0])
+    bpp = pts[-1][1]
+    for (s0, b0), (s1, b1) in zip(pts, pts[1:]):
+        if pos <= s1:
+            bpp = b0 + (b1 - b0) * (pos - s0) / (s1 - s0)
+            break
+    return bpp * fator * largura * altura * (fps or 30) / 1e6
+
+
+def posicao_taxa(mbps, largura, altura, fps, fator=1.0):
+    """Posição do deslizante (1 a 100) que chega mais perto desse bitrate."""
+    alvo = float(mbps) * 1e6 / (largura * altura * (fps or 30)) / fator
+    pts = TAXA_PLAYER
+    if alvo <= pts[0][1]:
+        return pts[0][0]
+    if alvo >= pts[-1][1]:
+        return pts[-1][0]
+    for (s0, b0), (s1, b1) in zip(pts, pts[1:]):
+        if alvo <= b1:
+            return int(round(s0 + (s1 - s0) * (alvo - b0) / (b1 - b0)))
+    return pts[-1][0]
+
+
+def aprender_taxa(pos, largura, altura, fps, saiu_mbps):
+    """Guarda quanto o Player entregou de verdade: o próximo vídeo desse formato chega mais perto do número."""
+    previsto = taxa_da_posicao(pos, largura, altura, fps)
+    if previsto <= 0 or saiu_mbps <= 0:
+        return
+    novo = min(max(saiu_mbps / previsto, 0.4), 2.5)
+    with _TAXA:
+        try:
+            d = json.loads(ARQ_TAXA.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        k = _formato(largura, altura, fps)
+        d[k] = round((float(d[k]) + novo) / 2, 4) if isinstance(d.get(k), (int, float)) else round(novo, 4)
+        try:
+            ARQ_TAXA.parent.mkdir(parents=True, exist_ok=True)
+            ARQ_TAXA.write_text(json.dumps(d), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _gravar_taxa(destino, mbps, fps):
+    """Converte o bitrate pedido (Mbps) na posição do deslizante do Player, já com o tamanho de saída deste
+    clipe. Devolve (posição, largura, altura) ou None se o Player não mostrou o controle."""
+    r = _gp(f'''set w to {FILA}
+set sa to scroll area 1 of UI element 3 of splitter group 1 of w
+return (value of static text 1 of sa) & "x" & (value of text field 1 of sa)''')
+    try:
+        larg, alt = (int(float(x.replace(".", "").replace(",", "."))) for x in r.split("x"))
+    except ValueError:
+        log(f"HyperSmooth Pro: não achei o tamanho de saída no GoPro Player ({r[:60]}); o bitrate ficou como estava.", "aviso")
+        return None
+    pos = posicao_taxa(mbps, larg, alt, fps, fator_taxa(larg, alt, fps))
+    r = _gp(f'''set w to {FILA}
+set pn to UI element 3 of splitter group 1 of w
+set sa to scroll area 1 of pn
+set value of slider 1 of sa to {pos}
+delay 0.3
+if enabled of button "Aplicar as alterações" of pn then
+click button "Aplicar as alterações" of pn
+delay 0.8
+end if
+return value of slider 1 of sa''')
+    try:
+        ficou = round(float(r.replace(",", ".")))
+    except ValueError:
+        ficou = None
+    if ficou != pos:
+        raise RuntimeError(f"o GoPro Player não aceitou a taxa de bits (pedi a posição {pos}, ficou {r[:20]})")
+    return pos, larg, alt
+
+
 LER = ('"r=" & (value of last pop up button of sa) & ";u=" & (value of text field 2 of sa) & ";v=" & (value of text field 3 of sa) & ";l=" & '
        '(value of text field 4 of sa) & ";h=" & (value of checkbox "Nivelamento de horizonte" of sa) & ";e=" & '
        '(value of checkbox "Corte estático" of sa) & ";p=" & (value of checkbox 1 of (first group of sa whose '
@@ -404,10 +500,47 @@ def _checar():
                            "Acessibilidade (é assim que ele comanda o GoPro Player)")
 
 
-def estabilizar(src: Path, saida: Path, estab: dict, info: dict, duracao_s: float, progresso=None, cancelado=None):
+RASTROS = ("com.apple.lastuseddate#PS", "com.apple.quarantine")   # o macOS marca o arquivo que o Player abre
+
+
+def _atributos(src: Path):
+    try:
+        r = subprocess.run(["/usr/bin/xattr", str(src)], capture_output=True, text=True, timeout=10)
+        return set(r.stdout.split())
+    except Exception:
+        return None
+
+
+def _limpar_rastros(src: Path, antes):
+    """Lendo direto do cartão: tira as marcas que apareceram no original ao abrir no Player (em cartão exFAT/FAT
+    elas viram um arquivo oculto "._nome"). O que já estava lá antes fica."""
+    if antes is None:
+        return
+    for a in RASTROS:
+        if a not in antes and a in (_atributos(src) or ()):
+            try:
+                subprocess.run(["/usr/bin/xattr", "-d", a, str(src)], capture_output=True, timeout=10)
+            except Exception:
+                pass
+
+
+def estabilizar(src: Path, saida: Path, estab: dict, info: dict, duracao_s: float, progresso=None, cancelado=None,
+                mbps=None):
+    """Passa um arquivo de GoPro pelo HyperSmooth Pro (ver `_estabilizar`), sem deixar marcas no original."""
+    antes = _atributos(Path(src)) if P.IS_MAC else None
+    try:
+        return _estabilizar(src, saida, estab, info, duracao_s, progresso, cancelado, mbps)
+    finally:
+        _limpar_rastros(Path(src), antes)
+
+
+def _estabilizar(src: Path, saida: Path, estab: dict, info: dict, duracao_s: float, progresso=None, cancelado=None,
+                 mbps=None):
     """Passa um arquivo de GoPro pelo HyperSmooth Pro. `saida` é o arquivo final (o Player grava na pasta
-    Filmes e o app move). O Player fica na frente só enquanto o clipe entra na fila (alguns segundos)."""
+    Filmes e o app move). O Player fica na frente só enquanto o clipe entra na fila (alguns segundos).
+    `mbps` = bitrate do vídeo exportado; no Player ele é um deslizante de 1 a 100, que o app converte."""
     _checar()
+    taxa = None
     src, saida = Path(src), Path(saida)
     nome = src.name
     temp = Path.home() / "Movies" / f"{saida.stem}_{uuid.uuid4().hex[:6]}.mp4"   # único na pasta e na fila do Player
@@ -497,6 +630,8 @@ return "ok"''')
             # 3. ajustes do clipe e Início
             _gravar_ajustes(destino, estab, proporcao_player(estab.get("proporcao"), info.get("largura"),
                                                              info.get("altura")))
+            if mbps:
+                taxa = _gravar_taxa(destino, mbps, info.get("fps"))
             for tentativa in range(3):
                 _botao("Início", 1)
                 t0 = time.monotonic()
@@ -546,6 +681,18 @@ return "ok"''')
         _devolver_frente(_ANTES["app"] or frente)   # o Player vem para a frente sozinho ao terminar: devolve
     if not temp.exists() or temp.stat().st_size < 1000:
         raise RuntimeError("o GoPro Player terminou sem gravar o vídeo")
+    if taxa:
+        try:
+            pos, larg, alt = taxa
+            saiu = (ler_info(temp).get("bitrate") or 0) / 1e6
+            if saiu > 0:
+                teto = pos >= TAXA_PLAYER[-1][0] and saiu < mbps * 0.9
+                log(f"HyperSmooth Pro: bitrate pedido {mbps} Mbps, saiu {saiu:.0f} Mbps"
+                    + (" (é o máximo do GoPro Player para este tamanho de vídeo)." if teto else "."))
+                if duracao_s >= 3:
+                    aprender_taxa(pos, larg, alt, info.get("fps"), saiu)
+        except Exception as e:
+            log(f"HyperSmooth Pro: não consegui medir o bitrate que saiu ({e}).", "aviso")
     saida.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(temp), str(saida))
     if progresso:

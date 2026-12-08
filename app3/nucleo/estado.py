@@ -35,6 +35,7 @@ PREFS_PADRAO = {
     "segundos_auto": 6,
     "guardar_brutos": True,      # copia os brutos para <Projeto>/BRUTOS (dá para refazer sem o cartão)
     "codec": "H.265/HEVC",
+    "bitrate_mbps": None,        # bitrate do vídeo exportado em Mbps; None = o mesmo do original
     "interpolacao": "Lanczos4",
     "audio": True,
     "gpu": None,
@@ -219,6 +220,13 @@ class Estado:
         eventos.emitir("padrao", copy.deepcopy(self.padrao))
 
     def ajustar_prefs(self, parcial):
+        if "bitrate_mbps" in (parcial or {}):   # número em Mbps dentro do que o app aceita, ou None (igual ao original)
+            from .midia import TAXA_MAX, TAXA_MIN
+            try:
+                n = float(parcial["bitrate_mbps"])
+            except (TypeError, ValueError):
+                n = 0
+            parcial = dict(parcial, bitrate_mbps=int(min(max(round(n), TAXA_MIN), TAXA_MAX)) if n > 0 else None)
         with self.lock:
             self.prefs = mesclar(self.prefs, parcial)
             self.salvar()

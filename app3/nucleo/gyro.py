@@ -12,19 +12,41 @@ from pathlib import Path
 
 from . import plataforma as P
 from . import previa as PV
-from .base import log
-from .midia import tamanho_saida
+from .base import CACHE, log
+from .midia import tamanho_saida, taxa_mbps
 
-_EXE = {"caminho": None}
+_EXE = {"caminho": None, "usado": None}
 
 
 def gyroflow(preferido=""):
     """Caminho do Gyroflow (o escolhido nos ajustes do app, senão o instalado)."""
     if preferido and Path(preferido).exists():
+        _EXE["usado"] = preferido
         return preferido
     if not _EXE["caminho"] or not Path(_EXE["caminho"]).exists():
         _EXE["caminho"] = P.find_gyroflow({"gyroflow_path": preferido or ""})
+    _EXE["usado"] = _EXE["caminho"]
     return _EXE["caminho"]
+
+
+def da_loja():
+    """O Gyroflow em uso é o da App Store (só lê dentro da pasta dele)?"""
+    return P.gyroflow_da_loja(_EXE.get("usado") or gyroflow())
+
+
+def _dentro(src: Path):
+    s = str(src)
+    return s.startswith(str(P.GYRO_DATA)) or s.startswith(str(CACHE))
+
+
+def _rascunho(src: Path):
+    """Onde ficam os arquivos passageiros das leituras: junto do vídeo quando ele já está na pasta de trabalho;
+    senão na pasta de trabalho do app — nada é escrito no cartão nem na pasta do projeto."""
+    if _dentro(src):
+        return Path(src).parent
+    d = CACHE / "leituras"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 _LINK = threading.Lock()
@@ -32,9 +54,10 @@ _LINK = threading.Lock()
 
 def no_alcance(src: Path, area: Path):
     """O Gyroflow da App Store só abre arquivos dentro da pasta dele: link (mesmo disco) ou cópia.
+    O do site lê o arquivo onde ele estiver (cartão, HD), sem cópia nenhuma.
     Uma coisa por vez: a prévia, o recorte e o render pedem o mesmo link ao mesmo tempo."""
     src = Path(src)
-    if not P.IS_MAC or str(src).startswith(str(P.GYRO_DATA)):
+    if not P.IS_MAC or _dentro(src) or not da_loja():
         return src, False
     if not src.exists():
         raise FileNotFoundError(f"o vídeo original sumiu: {src}")
@@ -87,7 +110,7 @@ def preset(estab: dict, saida: dict, info: dict, pasta_saida: Path, nome_saida: 
     if largura_max and max(ow, oh) > largura_max:   # prévia pequena
         k = largura_max / max(ow, oh)
         ow, oh = int(ow * k) // 2 * 2, int(oh * k) // 2 * 2
-    mbps = int(min(max(round((info.get("bitrate") or 100e6) / 1e6), 40), 200))
+    mbps = taxa_mbps(saida.get("bitrate_mbps"), info.get("bitrate"))
     out = {
         "codec": saida.get("codec", "H.265/HEVC"), "codec_options": "", "bitrate": mbps, "use_gpu": True,
         "audio": bool(saida.get("audio", True) and info.get("audio")), "audio_codec": "AAC",
@@ -177,7 +200,7 @@ CAMPOS_GIRO = ("{ 'original': { 'gyroscope': false, 'accelerometer': %s, 'quater
 
 def giro(exe, src_no_alcance: Path, p=None, estabilizado=True, timeout=300, acelerometro=False):
     """Lê do Gyroflow, sem renderizar (~2 s), a orientação de cada quadro (e a estabilizada + zoom)."""
-    saida = src_no_alcance.with_name(src_no_alcance.stem + f".giro{uuid.uuid4().hex[:10]}.json")   # nome único: duas leituras ao mesmo tempo não se apagam
+    saida = _rascunho(src_no_alcance) / (src_no_alcance.stem + f".giro{uuid.uuid4().hex[:10]}.json")   # nome único: duas leituras ao mesmo tempo não se apagam
     cmd = [exe, str(src_no_alcance)]
     if p is not None:
         cmd += ["--preset", json.dumps(p)]
@@ -193,22 +216,50 @@ def giro(exe, src_no_alcance: Path, p=None, estabilizado=True, timeout=300, acel
         saida.unlink(missing_ok=True)
 
 
+_SELO = "com.apple.security.private.scoped-bookmark-token"
+
+
+def _selo(src: Path, tirar=False):
+    """Ao salvar um projeto o Gyroflow marca o vídeo com um atributo do macOS; em cartão (exFAT/FAT) isso vira
+    um arquivo oculto "._nome". Diz se a marca já existia; `tirar` apaga a que acabou de ser criada."""
+    if not P.IS_MAC:
+        return True
+    try:
+        if tirar:
+            subprocess.run(["/usr/bin/xattr", "-d", _SELO, str(src)], capture_output=True, timeout=10)
+            return False
+        r = subprocess.run(["/usr/bin/xattr", str(src)], capture_output=True, text=True, timeout=10)
+        return _SELO in r.stdout
+    except Exception:
+        return True
+
+
 def lente(exe, src_no_alcance: Path, p: dict):
     """Perfil da lente que o Gyroflow usa para este vídeo (para a prévia ficar igual)."""
     nome = src_no_alcance.stem + f".perfil{uuid.uuid4().hex[:10]}"
     q = json.loads(json.dumps(p))
-    q["output"]["output_folder"] = P.output_folder_url(src_no_alcance.parent)
+    pasta = _rascunho(src_no_alcance)
+    q["output"]["output_folder"] = P.output_folder_url(pasta)
     q["output"]["output_filename"] = nome + ".mp4"
-    proj = src_no_alcance.parent / (nome + ".gyroflow")
+    proj = pasta / (nome + ".gyroflow")
+    ao_lado = src_no_alcance.parent / (nome + ".gyroflow")   # algumas versões gravam junto do vídeo
+    limpar = not _dentro(src_no_alcance) and not _selo(src_no_alcance)   # lendo do cartão: não deixa rastro nele
     try:
         subprocess.run([exe, str(src_no_alcance), "--preset", json.dumps(q), "--export-project", "1"],
                        capture_output=True, timeout=300, **P.escondido())
-        d = PV.carregar_projeto(proj)
+        d = PV.carregar_projeto(proj if proj.exists() or not ao_lado.exists() else ao_lado)
         cal = d.get("calibration_data") or {}
         return {"perfil": PV.lente_do_projeto(d), "leitura_ms": (d.get("stabilization") or {}).get("frame_readout_time")
                 or cal.get("frame_readout_time"), "fps": (d.get("video_info") or {}).get("fps")}
     finally:
         proj.unlink(missing_ok=True)
+        if ao_lado != proj:
+            try:
+                ao_lado.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if limpar:
+            _selo(src_no_alcance, tirar=True)
 
 
 def _qmul(a, b):

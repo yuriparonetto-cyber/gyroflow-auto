@@ -262,6 +262,44 @@ def gyroflow_versao(exe):
         return None
 
 
+_LOJA = {}
+
+
+def gyroflow_da_loja(exe):
+    """O Gyroflow da App Store roda isolado e só abre arquivo dentro da pasta dele; o do site (gyroflow.xyz)
+    lê de qualquer lugar. Na dúvida vale o isolado: o app copia para a pasta dele e funciona nos dois."""
+    if not IS_MAC:
+        return False
+    if not exe:
+        return True
+    try:
+        st = Path(exe).stat()
+        chave = (str(exe), st.st_mtime, st.st_ino)   # trocaram o app no mesmo lugar: confere de novo
+    except OSError:
+        return True
+    if chave not in _LOJA:
+        _LOJA.clear()
+        _LOJA[chave] = _isolado(Path(exe))
+    return _LOJA[chave]
+
+
+def _isolado(exe: Path):
+    app = next((x for x in exe.parents if x.suffix == ".app"), None)
+    if not app:
+        return False          # binário solto (compilado, Homebrew): não tem a trava da loja
+    if (app / "Contents" / "_MASReceipt").exists():
+        return True
+    try:
+        r = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(app)],
+                           capture_output=True, timeout=20)
+        if r.returncode != 0:
+            return True
+        txt = r.stdout.decode("utf-8", "ignore")
+        return bool(re.search(r"com\.apple\.security\.app-sandbox</key>\s*<true\s*/>", txt))
+    except Exception:
+        return True
+
+
 def gyro_default_preset():
     for p in (GYRO_DATA / "lens_profiles" / "default.gyroflow",):
         if p.exists():

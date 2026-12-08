@@ -13,7 +13,7 @@ from . import hsp as HSP
 from . import plataforma as P
 from .base import CACHE, eventos, log
 from .estado import assinatura
-from .midia import devolver_metadados, juntar, ler_info
+from .midia import devolver_metadados, juntar, ler_info, taxa_mbps
 
 
 def tempo_txt(ms):
@@ -34,6 +34,7 @@ class Fila:
         self._render = renderizar or G.renderizar   # trocável nos testes
         self._fez = 0
         self._erros = 0
+        self._diretos = 0   # prontos lidos direto do cartão (sem cópia no computador)
         # clipes que estavam na fila quando o app fechou voltam para a fila
         for c in sorted(estado.foto()["clipes"], key=lambda c: c.get("criado", 0)):
             if c["estado"] == "na_fila":
@@ -141,8 +142,11 @@ class Fila:
         if self._erros:
             P.notify(P.NOME_APP, f"Terminou com {self._erros} erro(s). Veja o clipe marcado em vermelho.", "Basso")
         elif self._fez:
-            P.notify(P.NOME_APP, f"Pronto: {self._fez} vídeo(s) estabilizado(s).", "Glass")
-        self._fez = self._erros = 0
+            P.notify(P.NOME_APP, f"Pronto: {self._fez} vídeo(s) estabilizado(s)."
+                     + (" Já pode tirar o cartão." if self._diretos else ""), "Glass")
+        if self._diretos and not self._erros:
+            log("Tudo estabilizado direto do cartão: já pode tirar o cartão.")
+        self._fez = self._erros = self._diretos = 0
 
     # ------------------------------------------------------------ um clipe
     def _processar(self, cid):
@@ -193,7 +197,8 @@ class Fila:
                 usar_hsp = False
             if not usar_hsp and not tem_gyro:
                 raise RuntimeError("o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app")
-            # o Gyroflow só lê dentro da pasta dele; o GoPro Player abre o original onde ele estiver
+            # o Gyroflow da App Store só lê dentro da pasta dele (cópia passageira); o do site e o GoPro Player
+            # abrem o original onde ele estiver
             src = None if usar_hsp else G.no_alcance(fonte, trabalho)[0]
             corte = aj["corte"]
             trecho = None
@@ -236,7 +241,7 @@ class Fila:
                     raise G.Cancelado()
                 HSP.estabilizar(entrada, trabalho / nome, aj["estab"], info, dur,
                                 progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
-                                cancelado=cancelado)
+                                cancelado=cancelado, mbps=taxa_mbps(prefs.get("bitrate_mbps"), info.get("bitrate")))
             # 3b. Gyroflow
             else:
                 p, params = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
@@ -271,7 +276,7 @@ class Fila:
                 com_cor = trabalho / (out.stem + prefs["sufixo_cor"] + ".mp4")
                 COR.aplicar(out, com_cor, c["camera"], aj["cor"],
                             progresso=lambda pct, eta: self.estado.progresso(cid, "aplicando_cor", pct, eta),
-                            cancelado=cancelado)
+                            cancelado=cancelado, bitrate=prefs.get("bitrate_mbps"))
                 out.unlink(missing_ok=True)
                 out = com_cor
             # 5. entrega na pasta do projeto
@@ -289,6 +294,8 @@ class Fila:
                               feito=time.time())
             with self._lock:
                 self._fez += 1
+                if c.get("direto"):
+                    self._diretos += 1
             log(f"{c['nome']}: pronto → {final.name}")
         except (G.Cancelado, InterruptedError):
             self.estado.mudar(cid, estado="cancelado")

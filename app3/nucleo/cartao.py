@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import gyro as G
 from . import plataforma as P
 from .base import eventos, log
 from .midia import RE_DJI, RE_GOPRO, camera_do_nome, chave_arquivo, copiar, ler_info, nome_livre
@@ -230,12 +231,19 @@ class Cartoes:
                         brutos.append(str(destino))
                     self.estado.mudar(c["id"], brutos=brutos)
                 else:
-                    self.estado.mudar(c["id"], brutos=[str(p) for p in g["partes"]])
+                    self.estado.mudar(c["id"], brutos=[str(p) for p in g["partes"]], direto=bool(copiar_brutos))
                 if iniciar:
                     self.fila.enfileirar(c["id"])
             if guardar:
                 log(f"Cópia terminada: pode tirar o cartão. Estabilizando {len(clipes)} vídeo(s).")
                 P.notify(P.NOME_APP, "Cópia terminada — pode tirar o cartão.")
+            elif copiar_brutos:
+                log(f"Direto do cartão: {len(clipes)} vídeo(s), sem copiar os originais para o computador. "
+                    "Deixe o cartão conectado até terminar." + (
+                        " (O Gyroflow da App Store só lê dentro da pasta dele: o app faz uma cópia passageira de um "
+                        "vídeo por vez e apaga no fim. O Gyroflow do site gyroflow.xyz lê direto.)"
+                        if P.IS_MAC and G.da_loja() else ""))
+                P.notify(P.NOME_APP, "Direto do cartão: deixe o cartão conectado até terminar.")
         except Exception as e:
             log(f"Erro ao importar: {e}", "erro")
         finally:

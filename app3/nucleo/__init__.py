@@ -4,6 +4,7 @@ import os
 import threading
 from pathlib import Path
 
+from . import gyro as G
 from . import hsp as HSP
 from . import plataforma as P
 from .base import eventos, garantir_pastas, log
@@ -54,9 +55,11 @@ class Nucleo:
         from .servidor import VERSAO, ultimas_linhas
         if rota == "foto":
             f = self.estado.foto()
+            exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
             f.update(fila=self.fila.foto(), versao=VERSAO, plataforma="mac" if P.IS_MAC else "windows",
                      cartoes=list(self.cartoes.pendentes.values()) if self.cartoes else [],
-                     atualizacao=self.atualizacao.nova, hsp=HSP.situacao())
+                     atualizacao=self.atualizacao.nova, hsp=HSP.situacao(),
+                     gyro={"achou": bool(exe), "loja": bool(exe) and P.gyroflow_da_loja(exe)})
             return f
         if rota == "hsp":
             return HSP.situacao()

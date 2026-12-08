@@ -122,6 +122,21 @@ def nome_livre(pasta: Path, p: Path):
     return alvo
 
 
+TAXA_MIN, TAXA_MAX = 5, 400   # Mbps que o app aceita no campo de bitrate
+
+
+def taxa_mbps(escolhida, original_bps):
+    """Bitrate do vídeo exportado, em Mbps. Com número escolhido nos ajustes vale ele; sem número, o do
+    original (entre 40 e 200)."""
+    try:
+        n = float(escolhida) if escolhida not in (None, "", False) else 0
+    except (TypeError, ValueError):
+        n = 0
+    if n > 0:
+        return int(min(max(round(n), TAXA_MIN), TAXA_MAX))
+    return int(min(max(round((original_bps or 100e6) / 1e6), 40), 200))
+
+
 def copiar(src: Path, dst: Path, progresso=None, cancelado=None):
     """Copia conferindo o tamanho. Mesmo disco: link instantâneo. Nunca deixa arquivo pela metade."""
     dst.parent.mkdir(parents=True, exist_ok=True)

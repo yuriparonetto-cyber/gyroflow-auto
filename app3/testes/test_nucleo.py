@@ -268,7 +268,7 @@ class TesteExportacaoRapida(unittest.TestCase):
         conta = {"agora": 0, "junto": 0}
         render = RenderConta(0.5)
 
-        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None):
+        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None, mbps=None):
             conta["agora"] += 1
             conta["junto"] = max(conta["junto"], conta["agora"] + render.agora)
             time.sleep(0.5)
@@ -509,7 +509,7 @@ class TesteHyperSmoothPro(unittest.TestCase):
             shutil.copy(src, destino)
             return 0, out_ms
 
-        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None):
+        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None, mbps=None):
             self.chamadas.append(("estabilizar", Path(src).name, dict(estab), round(dur, 2)))
             shutil.copy(src, saida)
             return saida
@@ -656,3 +656,176 @@ class TesteAppsAntigos(unittest.TestCase):
         self.assertEqual(self.tirar(aqui), ["Gyroflow Auto 3.app"])
         self.assertEqual(sorted(p.name for p in self.lixo.iterdir()), ["Gyroflow Auto 3 2.app", "Gyroflow Auto 3.app"])
 
+
+
+class TesteDiretoDoCartao(unittest.TestCase):
+    """Estabilizar lendo do cartão: nada dos originais vai para o computador (com o Gyroflow do site)."""
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="gfa3_direto_", dir=TMP))
+        self.cartao = self.base / "CARTAO" / "DCIM" / "100GOPRO"
+        self.cartao.mkdir(parents=True)
+        self.video = video_teste(self.cartao / "GX010007.MP4")
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.prefs["pasta_destino"] = str(self.base / "saida")
+        self._antes = (P.IS_MAC, G.da_loja)
+
+    def tearDown(self):
+        P.IS_MAC, G.da_loja = self._antes
+
+    def test_gyroflow_do_site_le_o_arquivo_onde_ele_esta(self):
+        P.IS_MAC, G.da_loja = True, lambda: False
+        area = self.base / "area"
+        self.assertEqual(G.no_alcance(self.video, area), (self.video, False))
+        self.assertFalse(area.exists())
+
+    def test_gyroflow_da_loja_continua_com_copia_na_pasta_dele(self):
+        P.IS_MAC, G.da_loja = True, lambda: True
+        area = self.base / "area"
+        alvo, copiou = G.no_alcance(self.video, area)
+        self.assertTrue(copiou)
+        self.assertEqual(alvo, area / self.video.name)
+        self.assertEqual(alvo.stat().st_size, self.video.stat().st_size)
+
+    def test_leituras_nao_escrevem_no_cartao(self):
+        from nucleo.base import CACHE
+        self.assertEqual(G._rascunho(self.video), CACHE / "leituras")
+        dentro = CACHE / "abc" / "GX010007.MP4"
+        self.assertEqual(G._rascunho(dentro), dentro.parent)
+
+    def test_reconhece_o_gyroflow_da_loja(self):
+        import plistlib
+        antes = P.IS_MAC
+        try:
+            P.IS_MAC = False
+            self.assertFalse(P.gyroflow_da_loja("C:/Gyroflow/gyroflow.exe"))
+            P.IS_MAC = True
+            self.assertTrue(P.gyroflow_da_loja(None))                       # sem Gyroflow: o caminho seguro
+            self.assertTrue(P.gyroflow_da_loja(self.base / "nao_existe"))
+            loja = self.base / "Gyroflow.app" / "Contents"
+            (loja / "MacOS").mkdir(parents=True)
+            (loja / "_MASReceipt").mkdir()
+            (loja / "MacOS" / "gyroflow").write_text("x")
+            with open(loja / "Info.plist", "wb") as f:
+                plistlib.dump({"CFBundleIdentifier": "xyz.gyroflow"}, f)
+            self.assertTrue(P.gyroflow_da_loja(loja / "MacOS" / "gyroflow"))
+            solto = self.base / "gyroflow"
+            solto.write_text("x")
+            self.assertFalse(P.gyroflow_da_loja(solto))                     # binário fora de um .app
+        finally:
+            P.IS_MAC = antes
+
+    def test_cartao_no_modo_direto_nao_copia_os_brutos(self):
+        from nucleo.cartao import Cartoes
+        self.estado.ajustar_prefs({"guardar_brutos": False, "auto_iniciar": False})
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        car = object.__new__(Cartoes)          # sem o vigia de volumes
+        car.estado, car.fila, car.vistos, car.pendentes, car._timers = self.estado, fila, set(), {}, {}
+        car._reservados, car._lock = set(), threading.Lock()
+        car._importar(self.cartao.parents[1], "Direto", True, True)
+        self.assertTrue(esperar(lambda: [c["estado"] for c in self.estado.foto()["clipes"]] == ["pronto"]))
+        c = self.estado.foto()["clipes"][0]
+        self.assertTrue(c["direto"])
+        self.assertEqual(c["brutos"], [str(self.video)])
+        self.assertFalse(list((self.base / "saida").rglob("BRUTOS")))
+        self.assertTrue(Path(c["saida"]).exists())
+        self.assertEqual(sorted(p.name for p in self.cartao.iterdir()), ["GX010007.MP4"])   # cartão intacto
+
+    def test_copiando_para_o_projeto_continua_igual(self):
+        from nucleo.cartao import Cartoes
+        self.estado.ajustar_prefs({"guardar_brutos": True, "auto_iniciar": False})
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        car = object.__new__(Cartoes)
+        car.estado, car.fila, car.vistos, car.pendentes, car._timers = self.estado, fila, set(), {}, {}
+        car._reservados, car._lock = set(), threading.Lock()
+        car._importar(self.cartao.parents[1], "Copia", True, True)
+        self.assertTrue(esperar(lambda: [c["estado"] for c in self.estado.foto()["clipes"]] == ["pronto"]))
+        c = self.estado.foto()["clipes"][0]
+        self.assertFalse(c.get("direto"))
+        self.assertIn("BRUTOS", c["brutos"][0])
+        self.assertTrue(Path(c["brutos"][0]).exists())
+
+
+class TesteBitrate(unittest.TestCase):
+    """O bitrate do vídeo exportado é um número em Mbps, igual nos dois motores."""
+    def test_numero_escolhido_ou_o_do_original(self):
+        from nucleo.midia import taxa_mbps
+        self.assertEqual(taxa_mbps(None, 103e6), 103)
+        self.assertEqual(taxa_mbps(None, 10e6), 40)        # sem número continua como era: entre 40 e 200
+        self.assertEqual(taxa_mbps(None, 900e6), 200)
+        self.assertEqual(taxa_mbps(60, 103e6), 60)
+        self.assertEqual(taxa_mbps("80", 103e6), 80)
+        self.assertEqual(taxa_mbps(2, 103e6), 5)
+        self.assertEqual(taxa_mbps(9999, 103e6), 400)
+        self.assertEqual(taxa_mbps("abc", 103e6), 103)
+
+    def test_ajustes_guardam_so_numero_valido(self):
+        e = Estado(Path(tempfile.mkdtemp(dir=TMP)) / "estado.json")
+        self.assertIsNone(e.prefs["bitrate_mbps"])
+        for mandou, ficou in (("80", 80), (120.4, 120), (0, None), (None, None), ("", None), (1000, 400), (1, 5)):
+            e.ajustar_prefs({"bitrate_mbps": mandou})
+            self.assertEqual(e.prefs["bitrate_mbps"], ficou, mandou)
+
+    def test_preset_do_gyroflow_leva_o_numero(self):
+        info = {"largura": 3840, "altura": 2160, "fps": 30, "bitrate": 103e6, "audio": True}
+        estab = {"uniformidade": 60, "velocidade_corte": 50, "proporcao": "original"}
+        p, _ = G.preset(estab, {"bitrate_mbps": 75}, info, TMP, "x.mp4")
+        self.assertEqual(p["output"]["bitrate"], 75)
+        p, _ = G.preset(estab, {"bitrate_mbps": None}, info, TMP, "x.mp4")
+        self.assertEqual(p["output"]["bitrate"], 103)
+
+    def test_fila_passa_o_bitrate_para_o_player(self):
+        from nucleo import hsp as HSP
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        estado = Estado(base / "estado.json")
+        estado.prefs["pasta_destino"] = str(base / "saida")
+        proj = estado.criar_projeto("Taxa")
+        video = video_teste(base / "GX010009.MP4")
+        antes = (HSP.estabilizar, P.IS_MAC)
+        visto = []
+
+        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None, mbps=None):
+            visto.append(mbps)
+            shutil.copy(src, saida)
+            return saida
+        HSP.estabilizar, P.IS_MAC = estabilizar, True
+        try:
+            fila = Fila(estado, renderizar=RenderFalso())
+            for pedido in (90, None):
+                estado.ajustar_prefs({"bitrate_mbps": pedido})
+                c = estado.adicionar_clipe(proj["id"], "GoPro", [video], dict(ler_info(video), bitrate=120e6))
+                estado.mudar(c["id"], brutos=[str(video)])
+                estado.ajustar_clipe(c["id"], {"estab": {"motor": "hsp"}, "corte": {"auto": False}})
+                fila.enfileirar(c["id"])
+                self.assertTrue(esperar(lambda: estado.clipe(c["id"])["estado"] in ("pronto", "erro")))
+                self.assertEqual(estado.clipe(c["id"])["estado"], "pronto", estado.clipe(c["id"]).get("erro"))
+            self.assertEqual(visto, [90, 120])     # sem número: o do original
+        finally:
+            HSP.estabilizar, P.IS_MAC = antes
+
+    def test_mbps_vira_posicao_do_deslizante_do_player(self):
+        from nucleo import hsp as HSP
+        t = (5312, 4648, 29.97)
+        self.assertEqual(HSP.posicao_taxa(1, *t), 1)
+        self.assertEqual(HSP.posicao_taxa(999, *t), 100)
+        for mbps in (15, 30, 60, 100, 130):
+            pos = HSP.posicao_taxa(mbps, *t)
+            self.assertAlmostEqual(HSP.taxa_da_posicao(pos, *t), mbps, delta=mbps * 0.05 + 1)
+        self.assertGreater(HSP.posicao_taxa(60, 3840, 2160, 29.97), HSP.posicao_taxa(60, *t))   # vídeo menor: mais alto
+        self.assertLess(HSP.posicao_taxa(60, *t, fator=1.3), HSP.posicao_taxa(60, *t))
+
+    def test_aprende_com_o_que_o_player_entregou(self):
+        from nucleo import hsp as HSP
+        antes = HSP.ARQ_TAXA
+        HSP.ARQ_TAXA = Path(tempfile.mkdtemp(dir=TMP)) / "hsp_taxa.json"
+        try:
+            t = (4000, 3000, 30)
+            self.assertEqual(HSP.fator_taxa(*t), 1.0)
+            previsto = HSP.taxa_da_posicao(50, *t)
+            HSP.aprender_taxa(50, *t, previsto * 1.2)
+            self.assertAlmostEqual(HSP.fator_taxa(*t), 1.2, places=2)
+            HSP.aprender_taxa(50, *t, previsto * 1.0)
+            self.assertAlmostEqual(HSP.fator_taxa(*t), 1.1, places=2)
+            self.assertEqual(HSP.fator_taxa(1920, 1080, 30), 1.0)    # outro formato não herda
+        finally:
+            HSP.ARQ_TAXA = antes

@@ -18,6 +18,7 @@ export const app = $state({
   clipeAberto: null,       // editor aberto por cima da tela
   toasts: [],
   atualizacao: null,       // {v, url} quando há versão nova publicada
+  gyro: { achou: true, loja: false },   // Gyroflow instalado; loja = o da App Store (só lê dentro da pasta dele)
   hsp: { suporta: false, instalado: false, permissao: false },   // HyperSmooth Pro (GoPro Player)
 })
 
@@ -25,7 +26,7 @@ export async function carregar() {
   const f = await get('foto')
   Object.assign(app, {
     versao: f.versao, plataforma: f.plataforma, prefs: f.prefs, padrao: f.padrao, ativo: f.ativo,
-    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao, hsp: f.hsp || app.hsp,
+    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao, hsp: f.hsp || app.hsp, gyro: f.gyro || app.gyro,
     clipes: Object.fromEntries(f.clipes.map((c) => [c.id, c])),
   })
   try {

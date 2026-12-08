@@ -11,7 +11,7 @@ from pathlib import Path
 from . import look as LK
 from . import plataforma as P
 from .base import DADOS, LUTS, log  # noqa: F401  (LUTS também é usado pelo visor)
-from .midia import FFMPEG, FFPROBE
+from .midia import FFMPEG, FFPROBE, taxa_mbps
 
 LUT_CAMERA = {"DJI": "dlogm_rec709.cube", "GoPro": "gplog_rec709.cube"}
 
@@ -72,8 +72,9 @@ def encoder():
     raise RuntimeError("nenhum encoder H.265 10-bit funcionou neste computador")
 
 
-def aplicar(src: Path, destino: Path, camera, params, progresso=None, cancelado=None):
-    """Grava `destino` com a cor. Devolve o caminho ou levanta erro."""
+def aplicar(src: Path, destino: Path, camera, params, progresso=None, cancelado=None, bitrate=None):
+    """Grava `destino` com a cor. `bitrate` = Mbps escolhido nos ajustes (None: o do vídeo que entrou).
+    Devolve o caminho ou levanta erro."""
     lut = lut_final(camera, params)
     if not lut:
         raise RuntimeError(f"não sei a cor desta câmera ({camera})")
@@ -83,7 +84,7 @@ def aplicar(src: Path, destino: Path, camera, params, progresso=None, cancelado=
     d = json.loads(r.stdout or "{}")
     st = (d.get("streams") or [{}])[0]
     fmt = d.get("format", {})
-    mbps = int(min(max(int(st.get("bit_rate") or fmt.get("bit_rate") or 1e8) / 1e6, 40), 200))
+    mbps = taxa_mbps(bitrate, int(st.get("bit_rate") or fmt.get("bit_rate") or 1e8))
     dur = float(fmt.get("duration") or 0)
     tmp = destino.with_name(destino.stem + ".part.mp4")
     efeitos = LK.filtros_efeitos(params, largura=int(st.get("width") or 3840), altura=int(st.get("height") or 2160))
@@ -100,7 +101,7 @@ def aplicar(src: Path, destino: Path, camera, params, progresso=None, cancelado=
              f"lut3d=file={lut.name}:interp=tetrahedral," + (efeitos + ",format=gbrp16le," if efeitos else "") +
              "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=p010le[v]")
         enc = encoder()
-        taxa = ["-crf", "16"] if enc["nome"] == "libx265" else ["-b:v", f"{mbps}M"]
+        taxa = ["-crf", "16"] if enc["nome"] == "libx265" and not bitrate else ["-b:v", f"{mbps}M"]
         hw = ["-hwaccel", "videotoolbox"] if P.IS_MAC else ["-hwaccel", "auto"]
         cmd = [FFMPEG, "-v", "error", "-nostats", "-progress", "pipe:1", "-y", *hw, "-i", str(src),
                "-filter_complex", g, "-map", "[v]", "-map", "0:a?", "-c:a", "copy", "-map_metadata", "0",

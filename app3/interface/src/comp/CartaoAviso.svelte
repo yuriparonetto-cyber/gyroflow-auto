@@ -25,7 +25,7 @@
     {#if cartao.novos}
       <div class="muted">
         <b class="grad-texto">{cartao.novos} vídeo{cartao.novos > 1 ? 's' : ''} novo{cartao.novos > 1 ? 's' : ''}</b>
-        ({cartao.gb} GB) → {destino ? destino.nome : 'projeto novo de hoje'}
+        ({cartao.gb} GB) → {destino ? destino.nome : 'projeto novo de hoje'}{#if !app.prefs.guardar_brutos} · direto do cartão, sem copiar os originais{/if}
       </div>
     {:else}
       <div class="muted">Nada novo: os {cartao.total} vídeos deste cartão já estão no app.</div>
