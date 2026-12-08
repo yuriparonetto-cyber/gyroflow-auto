@@ -62,5 +62,5 @@ def tirar(aqui, pastas=None, lixo=None, v2_rodando=False):
                 log(f"Não consegui tirar o {velho.stem} antigo da pasta Aplicativos ({e}); pode apagar à mão.", "aviso")
     if saiu:
         nomes = " e ".join(Path(n).stem for n in saiu)
-        log(f"{nomes} (nome antigo do app) foi para o Lixo: agora é só o {P.NOME_APP}.")
+        log(f"O app com o nome antigo ({nomes}) foi para o Lixo: agora é só o {P.NOME_APP}.")
     return saiu
