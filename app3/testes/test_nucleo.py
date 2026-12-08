@@ -511,8 +511,10 @@ class TesteHyperSmoothPro(unittest.TestCase):
 
         def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None, mbps=None):
             self.chamadas.append(("estabilizar", Path(src).name, dict(estab), round(dur, 2)))
+            self.saidas.append(Path(saida))
             shutil.copy(src, saida)
             return saida
+        self.saidas = []
         HSP.cortar, HSP.estabilizar = cortar, estabilizar
 
     def tearDown(self):
@@ -545,6 +547,30 @@ class TesteHyperSmoothPro(unittest.TestCase):
         fila.enfileirar(cid)
         self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
         self.assertEqual([c[:2] for c in self.chamadas], [("estabilizar", "GX010002.MP4")])
+
+    def test_player_exporta_direto_na_pasta_do_projeto(self):
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        cid = self.clipe("GoPro", {"estab": {"motor": "hsp"}, "corte": {"auto": False}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        final = Path(self.estado.clipe(cid)["saida"])
+        parcial = self.saidas[0]
+        self.assertEqual(parcial.parent, final.parent)               # mesma pasta: a entrega só troca o nome
+        self.assertTrue(parcial.name.endswith(".parcial.mp4"))
+        self.assertEqual(final.name, "GX010002_stabilized.mp4")
+        self.assertTrue(final.exists())
+        self.assertEqual(list(final.parent.glob("*.parcial.mp4")), [])
+
+    def test_erro_no_player_nao_deixa_parcial_no_projeto(self):
+        def falha(src, saida, *a, **k):
+            Path(saida).write_bytes(b"x" * 2000)
+            raise RuntimeError("o GoPro Player não exportou")
+        self.HSP.estabilizar = falha
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        cid = self.clipe("GoPro", {"estab": {"motor": "hsp"}, "corte": {"auto": False}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "erro"), self.estado.clipe(cid))
+        self.assertTrue(esperar(lambda: not list(self.base.rglob("*.parcial.mp4"))))
 
     def test_outra_camera_segue_pelo_gyroflow(self):
         render = RenderFalso()
@@ -1037,3 +1063,123 @@ class TestePermissaoHsp(unittest.TestCase):
             self.assertEqual((len(lim), sum(c[0] == "open" for c in feitos)), (limpa, abre))
             if lim:
                 self.assertEqual(lim[0][1:], ["reset", "Accessibility", "com.paroneto.gyroflowauto3"])
+
+
+class TesteHspDiretoNaFila(unittest.TestCase):
+    """O clipe entra direto na fila de exportação do GoPro Player (sem abrir a janela do vídeo)."""
+
+    def rodar(self, adicionar=None, ajustes=None):
+        from unittest import mock
+        from nucleo import hsp
+        casa = Path(tempfile.mkdtemp(dir=TMP))
+        destino = casa / "projeto" / "GX01_2026-12-08_03-17-08-588.mp4"
+        saida = casa / "projeto" / "GX01_stabilized.abc123.parcial.mp4"
+        destino.parent.mkdir(parents=True)
+        self.feito = []
+        fila = iter(["Pronto", "exportando|0.1", "exportando|0.1", "exportando|0.6", "Concluído"])
+
+        def status(d):
+            s = next(fila)
+            if s == "Concluído":
+                destino.write_bytes(b"x" * 5000)
+            return s
+
+        def padrao(src, frente):
+            self.feito.append("adicionar")
+            return str(destino)
+
+        def janela(src, saida, cancelado=None):
+            self.feito.append("janela")
+            return str(destino)
+
+        with mock.patch.object(hsp.time, "sleep", lambda s: None), mock.patch.object(hsp, "_checar", lambda: None), \
+             mock.patch.object(hsp, "_osa", lambda *a, **k: "com.apple.finder"), \
+             mock.patch.object(hsp, "_frente_atual", lambda: "x"), mock.patch.object(hsp, "_devolver_frente", lambda b: None), \
+             mock.patch.object(hsp, "_abrir_fila", lambda f: None), \
+             mock.patch.object(hsp, "_pasta_saida", lambda p: self.feito.append(("pasta", Path(p)))), \
+             mock.patch.object(hsp, "_adicionar", adicionar or padrao), mock.patch.object(hsp, "_pela_janela", janela), \
+             mock.patch.object(hsp, "_gravar_ajustes", ajustes or (lambda *a: None)), \
+             mock.patch.object(hsp, "_tirar_da_fila", lambda d: self.feito.append(("tirar", d))), \
+             mock.patch.object(hsp, "_botao", lambda *a: self.feito.append(a[0])), \
+             mock.patch.object(hsp, "_status", status), mock.patch.object(hsp, "ler_info", lambda a: {"duracao": 10.0}):
+            hsp._estabilizar(casa / "GX01.MP4", saida, {"proporcao": "original"},
+                             {"largura": 5312, "altura": 4648, "fps": 29.97}, 10.0)
+        return saida, destino
+
+    def test_entra_pela_fila_e_sai_na_pasta_do_projeto(self):
+        saida, destino = self.rodar()
+        self.assertEqual(self.feito, [("pasta", saida.parent), "adicionar", "Início"])   # sem abrir a janela do vídeo
+        self.assertTrue(saida.exists())
+        self.assertFalse(destino.exists())
+
+    def test_se_a_fila_nao_aceitar_cai_no_caminho_antigo(self):
+        def falha(src, frente):
+            raise RuntimeError("a janela de abrir não está em lista")
+        saida, _ = self.rodar(adicionar=falha)
+        self.assertIn("janela", self.feito)
+        self.assertTrue(saida.exists())
+
+    def test_arquivo_sem_estabilizacao_sai_da_fila(self):
+        from nucleo import hsp
+
+        def sem(*a):
+            raise hsp.NaoEstabiliza("sem dados de movimento")
+        with self.assertRaises(hsp.NaoEstabiliza):
+            self.rodar(ajustes=sem)
+        self.assertEqual(self.feito[-1][0], "tirar")          # não fica uma linha pronta para o próximo Início
+        self.assertNotIn("Início", self.feito)
+
+
+class TesteFilaDoPlayerPisca(unittest.TestCase):
+    """A linha do clipe some da leitura por um instante quando a fila do GoPro Player se redesenha."""
+
+    def rodar(self, leituras, grava=True):
+        from types import SimpleNamespace
+        from unittest import mock
+        from nucleo import hsp
+        casa = Path(tempfile.mkdtemp(dir=TMP))
+        (casa / "Movies").mkdir()
+        temp = casa / "Movies" / "GX01_stabilized_abcdef.mp4"
+        saida = casa / "projeto" / "GX01_stabilized.mp4"
+        fila = iter(leituras)
+
+        def status(destino):
+            s = next(fila)
+            if s in ("Concluído", "fim") and grava:
+                temp.write_bytes(b"x" * 5000)
+            return "fora" if s == "fim" else s
+
+        def gp(corpo, t=90):
+            if "exists (first window" in corpo:
+                return "true"
+            return "Apple, GoPro Player, Arquivo" if "menu bar items" in corpo else "ok"
+
+        with mock.patch.object(hsp.Path, "home", return_value=casa), \
+             mock.patch.object(hsp.uuid, "uuid4", lambda: SimpleNamespace(hex="abcdef00")), \
+             mock.patch.object(hsp.time, "sleep", lambda s: None), \
+             mock.patch.object(hsp.subprocess, "run", lambda *a, **k: None), \
+             mock.patch.object(hsp, "_checar", lambda: None), mock.patch.object(hsp, "_gp", gp), \
+             mock.patch.object(hsp, "_osa", lambda *a, **k: "com.apple.finder"), \
+             mock.patch.object(hsp, "_frente_atual", lambda: "x"), mock.patch.object(hsp, "_devolver_frente", lambda b: None), \
+             mock.patch.object(hsp, "_trazer", lambda n: n), mock.patch.object(hsp, "_fechar", lambda n: None), \
+             mock.patch.object(hsp, "_menu", lambda: "Desligar a estabilização|true|true|GX01.MP4"), \
+             mock.patch.object(hsp, "_gravar_ajustes", lambda *a: None), mock.patch.object(hsp, "_botao", lambda *a: None), \
+             mock.patch.object(hsp, "_status", status), mock.patch.object(hsp, "ler_info", lambda a: {"duracao": 10.0}):
+            hsp._estabilizar(casa / "GX01.MP4", saida, {"proporcao": "original"}, {"largura": 5312, "altura": 4648, "fps": 29.97}, 10.0)
+        return saida, temp
+
+    def test_piscada_ao_terminar_nao_derruba(self):
+        inicio = ["Pronto", "exportando|0.1", "exportando|0.1"]
+        saida, temp = self.rodar(inicio + ["exportando|0.5", "fora", "fora", "exportando|0.9", "fora", "Concluído"])
+        self.assertTrue(saida.exists())
+        self.assertFalse(temp.exists())
+
+    def test_linha_saiu_da_fila_mas_o_video_esta_inteiro(self):
+        inicio = ["Pronto", "exportando|0.1", "exportando|0.1"]
+        saida, _ = self.rodar(inicio + ["exportando|0.9"] + ["fora"] * 7 + ["fim"])
+        self.assertTrue(saida.exists())
+
+    def test_linha_saiu_da_fila_sem_video_da_erro_claro(self):
+        inicio = ["Pronto", "exportando|0.1", "exportando|0.1"]
+        with self.assertRaisesRegex(RuntimeError, "saiu da fila"):
+            self.rodar(inicio + ["exportando|0.2"] + ["fora"] * 8, grava=False)

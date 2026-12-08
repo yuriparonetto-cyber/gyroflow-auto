@@ -84,7 +84,7 @@
                         <Botao tipo="fantasma" onclick={jaLiberei}>Já liberei</Botao>
                       </div>
                     {:else}
-                      Estabiliza pelo GoPro Player do seu Mac. Ele aparece na frente por alguns segundos em cada vídeo e depois exporta em segundo plano. A prévia ao lado continua mostrando o Gyroflow.{modo === 'padrao' ? ' Vídeos que não são de GoPro seguem pelo Gyroflow.' : ''}
+                      Estabiliza pelo GoPro Player do seu Mac. Ele pisca na frente por uns 3 segundos em cada vídeo (dois cliques que só ele aceita com o mouse) e exporta em segundo plano, direto na pasta do projeto. A prévia ao lado continua mostrando o Gyroflow.{modo === 'padrao' ? ' Vídeos que não são de GoPro seguem pelo Gyroflow.' : ''}
                     {/if}
                   </div>
                 {/if}

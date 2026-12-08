@@ -148,6 +148,17 @@ class Fila:
             log("Tudo estabilizado direto do cartão: já pode tirar o cartão.")
         self._fez = self._erros = self._diretos = 0
 
+    def _pasta_entrega(self, c, prefs, avisar=True):
+        """A pasta onde o vídeo pronto deste clipe é salvo (a de exportação do projeto, se ele tiver uma)."""
+        proj = self.estado.projeto(c["projeto"])
+        pasta = Path(proj["pasta"]) if proj else Path(prefs["pasta_destino"])
+        if proj and proj.get("exportar"):
+            if Path(proj["exportar"]).is_dir():
+                pasta = Path(proj["exportar"])
+            elif avisar:          # o HD saiu no meio: não perde o vídeo que já ficou pronto
+                log(f"{c['nome']}: a pasta de exportação sumiu; salvei na pasta do projeto.", "aviso")
+        return pasta
+
     # ------------------------------------------------------------ um clipe
     def _processar(self, cid):
         c = self.estado.clipe(cid)
@@ -157,6 +168,7 @@ class Fila:
         pausado = lambda: self.pausada
         trabalho = CACHE / cid
         trabalho.mkdir(parents=True, exist_ok=True)
+        parcial = None      # HyperSmooth Pro: o vídeo que o GoPro Player exporta direto na pasta do projeto
         acordado = threading.Event()
 
         def manter():
@@ -242,7 +254,11 @@ class Fila:
                             f"mais perto antes de {trecho[0] / 1000:.1f} s).")
                 if cancelado():
                     raise G.Cancelado()
-                HSP.estabilizar(entrada, trabalho / nome, aj["estab"], info, dur,
+                # o GoPro Player exporta direto na pasta do projeto (o "Diretório de saída" dele), com um nome
+                # passageiro; na entrega o arquivo só muda de nome, sem ser copiado de novo
+                parcial = self._pasta_entrega(c, prefs, avisar=False) / f"{Path(nome).stem}.{cid[:6]}.parcial.mp4"
+                parcial.parent.mkdir(parents=True, exist_ok=True)
+                HSP.estabilizar(entrada, parcial, aj["estab"], info, dur,
                                 progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
                                 cancelado=cancelado, mbps=taxa_mbps(prefs.get("bitrate_mbps"), info.get("bitrate")))
             # 3b. Gyroflow
@@ -263,7 +279,7 @@ class Fila:
                         for f in trabalho.glob(fontes[0].stem + "*.tmp"):
                             f.unlink(missing_ok=True)
                         self.estado.progresso(cid, "estabilizando", 0)
-            out = trabalho / nome
+            out = parcial or trabalho / nome
             if not out.exists() or out.stat().st_size < 1000:
                 raise RuntimeError(("o GoPro Player" if usar_hsp else "o Gyroflow") + " terminou sem gerar o vídeo")
             st = fontes[0].stat()
@@ -276,28 +292,23 @@ class Fila:
             if aj["cor"].get("ativa"):
                 self.estado.mudar(cid, persistir=False, estado="aplicando_cor")
                 self.estado.progresso(cid, "aplicando_cor", 0)
-                com_cor = trabalho / (out.stem + prefs["sufixo_cor"] + ".mp4")
+                com_cor = trabalho / (Path(nome).stem + prefs["sufixo_cor"] + ".mp4")
                 COR.aplicar(out, com_cor, c["camera"], aj["cor"],
                             progresso=lambda pct, eta: self.estado.progresso(cid, "aplicando_cor", pct, eta),
                             cancelado=cancelado, bitrate=prefs.get("bitrate_mbps"))
                 out.unlink(missing_ok=True)
                 out = com_cor
+                nome = com_cor.name
             # 5. entrega na pasta do projeto
-            proj = self.estado.projeto(c["projeto"])
             if cancelado():
                 raise G.Cancelado()
-            pasta = Path(proj["pasta"]) if proj else Path(prefs["pasta_destino"])
-            if proj and proj.get("exportar"):
-                if Path(proj["exportar"]).is_dir():
-                    pasta = Path(proj["exportar"])
-                else:             # o HD saiu no meio: não perde o vídeo que já ficou pronto
-                    log(f"{c['nome']}: a pasta de exportação sumiu; salvei na pasta do projeto.", "aviso")
+            pasta = self._pasta_entrega(c, prefs)
             pasta.mkdir(parents=True, exist_ok=True)
             with self._entrega:   # dois clipes terminando juntos não podem escolher o mesmo nome
-                final = pasta / out.name
+                final = pasta / nome
                 n = 1
                 while final.exists() and str(final) != c.get("saida"):
-                    final = pasta / f"{out.stem}_{datetime.now():%H%M%S}{'' if n == 1 else f'_{n}'}.mp4"
+                    final = pasta / f"{Path(nome).stem}_{datetime.now():%H%M%S}{'' if n == 1 else f'_{n}'}.mp4"
                     n += 1
                 shutil.move(str(out), str(final))
             self.estado.mudar(cid, estado="pronto", saida=str(final), assinatura_saida=assinatura(aj), erro=None,
@@ -323,3 +334,5 @@ class Fila:
             acordado.set()
             self.cancelar_ids.discard(cid)
             shutil.rmtree(trabalho, ignore_errors=True)
+            if parcial:
+                parcial.unlink(missing_ok=True)
