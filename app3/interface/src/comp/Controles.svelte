@@ -4,6 +4,8 @@
   import Deslizante from './Deslizante.svelte'
   import Toggle from './Toggle.svelte'
   import Botao from './Botao.svelte'
+  import Seg from './Seg.svelte'
+  import Bitrate from './Bitrate.svelte'
   import { app, tempo } from '../lib/estado.svelte.js'
   import { get, post } from '../lib/api.js'
   let { ajustes = {}, ajustar, visor = null, corteAuto = null, modo = 'clipe', camera = '' } = $props()
@@ -12,6 +14,15 @@
   const hsp = $derived(podeHsp && ajustes?.estab?.motor === 'hsp')
   const conferirHsp = async () => { try { app.hsp = await get('hsp') } catch { /* fica como está */ } }
   $effect(() => { if (hsp) conferirHsp() })
+  // enquanto falta a permissão, confere sozinho: ligou a chave, a mensagem some
+  const faltaHsp = $derived(hsp && app.hsp?.instalado && !app.hsp?.permissao)
+  let negou = $state(false)
+  $effect(() => {
+    if (!faltaHsp) { negou = false; return }
+    const t = setInterval(conferirHsp, 2000)
+    return () => clearInterval(t)
+  })
+  const jaLiberei = async () => { await conferirHsp(); negou = !app.hsp?.permissao }
   const e = $derived(ajustes?.estab || {})
   let aba = $state('estab')
   // Cor: controles com a matemática de cena do núcleo (exposição e balanço antes do LUT da câmera)
@@ -49,9 +60,7 @@
 </script>
 
     <div class="abas">
-      {#each [['estab', 'Estabilização'], ['cor', 'Cor'], ['saida', 'Corte']] as [k, t]}
-        <button class:on={aba === k} onclick={() => (aba = k)}>{t}</button>
-      {/each}
+      <Seg cheio rotulo="Ajustes" opcoes={[['estab', 'Estabilização'], ['cor', 'Cor'], ['saida', 'Corte']]} valor={aba} onchange={(k) => (aba = k)} />
     </div>
 
     <div class="painel">
@@ -61,20 +70,18 @@
             {#if podeHsp}
               <div class="bloco">
                 <span class="rot">Motor</span>
-                <div class="seg">
-                  {#each [['gyroflow', 'Gyroflow'], ['hsp', 'HyperSmooth Pro']] as [v, t]}
-                    <button class:on={(e.motor || 'gyroflow') === v} onclick={() => ajustar('estab', { motor: v }, `Motor ${t}`)}>{t}</button>
-                  {/each}
-                </div>
+                <Seg rotulo="Motor" opcoes={[['gyroflow', 'Gyroflow'], ['hsp', 'HyperSmooth Pro']]} valor={e.motor || 'gyroflow'}
+                  onchange={(v) => ajustar('estab', { motor: v }, `Motor ${v === 'hsp' ? 'HyperSmooth Pro' : 'Gyroflow'}`)} />
                 {#if hsp}
                   <div class="nota">
                     {#if !app.hsp.instalado}
                       <b>GoPro Player não encontrado.</b> O HyperSmooth Pro roda dentro dele: instale pela App Store e compre o HyperSmooth Pro lá.
                     {:else if !app.hsp.permissao}
                       <b>Falta uma permissão do macOS.</b> Libere o FlowFPV em Privacidade e Segurança &gt; Acessibilidade. É assim que ele comanda o GoPro Player.
+                      {#if negou}<div style="color: var(--aviso); margin-top: 8px">O macOS ainda não liberou. Clique em "Abrir Ajustes" e ligue a chave do FlowFPV de novo, mesmo que ela já aparecesse ligada. Se não resolver, feche e abra o app.</div>{/if}
                       <div class="nota-b">
                         <Botao tipo="sutil" onclick={() => post('hsp/permissao')}>Abrir Ajustes</Botao>
-                        <Botao tipo="fantasma" onclick={conferirHsp}>Já liberei</Botao>
+                        <Botao tipo="fantasma" onclick={jaLiberei}>Já liberei</Botao>
                       </div>
                     {:else}
                       Estabiliza pelo GoPro Player do seu Mac. Ele aparece na frente por alguns segundos em cada vídeo e depois exporta em segundo plano. A prévia ao lado continua mostrando o Gyroflow.{modo === 'padrao' ? ' Vídeos que não são de GoPro seguem pelo Gyroflow.' : ''}
@@ -85,11 +92,12 @@
             {/if}
             <div class="bloco">
               <span class="rot">Proporção</span>
-              <div class="seg">
-                {#each PROPS as [v, t]}
-                  <button class:on={e.proporcao === v} onclick={() => ajustar('estab', { proporcao: v }, `Proporção ${t}`)}>{t}</button>
-                {/each}
-              </div>
+              <Seg tam="p" rotulo="Proporção" opcoes={PROPS} valor={e.proporcao} onchange={(v) => ajustar('estab', { proporcao: v }, `Proporção ${v === 'original' ? 'Original' : v}`)} />
+            </div>
+            <div class="bloco">
+              <span class="rot">Bitrate do vídeo exportado</span>
+              <Bitrate aolado />
+              <span class="muted" style="font-size: 12px">Vale para todas as exportações{hsp && app.prefs.bitrate_mbps ? '. No HyperSmooth Pro o resultado fica perto do número' : ''}.</span>
             </div>
             <Deslizante rotulo="Uniformidade" valor={e.uniformidade} padrao={60} formato={(v) => v}
               dica="Quanto o movimento é suavizado. Alto = mais liso (como um gimbal); baixo = mais fiel ao movimento real."
@@ -135,21 +143,15 @@
 
 
 <style>
-  .abas { display: flex; gap: 4px; padding: 14px 20px 0; }
-  .abas button { border: none; background: none; color: var(--muted); padding: 8px 14px; border-radius: 10px; font-weight: 650; transition: all var(--medio); }
-  .abas button.on { background: var(--surf2); color: var(--texto); }
+  .abas { padding: 14px 20px 0; }
   .painel { flex: 1; overflow: auto; padding: 10px 20px 16px; }
   .conteudo { display: flex; flex-direction: column; gap: 18px; padding-top: 8px; }
   .bloco { display: flex; flex-direction: column; gap: 8px; }
-  .rot { font-size: 13px; }
+  .rot { font-size: 12px; font-weight: 650; color: var(--muted); letter-spacing: .01em; }
+  .bloco :global(.seg) { align-self: flex-start; }
   .nota { font-size: 12.5px; line-height: 1.45; color: var(--muted); background: var(--surf); border: 1px solid var(--linha); border-radius: 10px; padding: 10px 12px; }
   .nota b { color: var(--texto); }
   .nota-b { display: flex; gap: 8px; margin-top: 10px; }
-  .seg { display: flex; flex-wrap: wrap; gap: 6px; }
-  .seg button { border: 1px solid var(--linha); background: var(--surf); color: var(--muted); height: 32px; padding: 0 12px; border-radius: 10px; font-weight: 650;
-    transition: all var(--medio) var(--suave); }
-  .seg button:hover { color: var(--texto); border-color: var(--linha2); }
-  .seg button.on { background: var(--grad); color: #fff; border-color: transparent; }
   .cores { display: flex; flex-direction: column; gap: 16px; transition: opacity var(--medio); }
   .cores.desligada { opacity: .45; }
   .linha-b { display: flex; justify-content: flex-end; }

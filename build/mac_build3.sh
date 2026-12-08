@@ -79,9 +79,22 @@ cat > "$C/Info.plist" <<PL
 </dict></plist>
 PL
 
-echo "• assinatura local (ad-hoc)"
+# Assinatura fixa (certificado próprio, fora do repositório): com a mesma em todas as versões, o macOS reconhece o
+# FlowFPV depois de atualizar e mantém a permissão de Acessibilidade. Sem ela, cada versão vira outro programa.
 xattr -cr "$APPB"
-codesign --force --deep --sign - "$APPB" >/dev/null 2>&1 || codesign --force --deep --sign - "$APPB"
+ASS="${FLOWFPV_ASSINATURA:-$HOME/Library/Application Support/FlowFPV-assinatura}"
+if [ -f "$ASS/flowfpv.keychain-db" ]; then
+  echo "• assinatura fixa"
+  security unlock-keychain -p "$(cat "$ASS/senha")" "$ASS/flowfpv.keychain-db"
+  DIGITAL="$(openssl x509 -in "$ASS/certificado.pem" -noout -fingerprint -sha1 | sed 's/.*=//;s/://g')"
+  codesign --force --deep --timestamp=none --keychain "$ASS/flowfpv.keychain-db" --sign "$DIGITAL" "$APPB"
+elif [ -n "${ADHOC:-}" ]; then
+  echo "• assinatura local (ad-hoc): só para teste"
+  codesign --force --deep --sign - "$APPB"
+else
+  echo "Falta a assinatura fixa em $ASS. Para um teste sem ela: ADHOC=1"; exit 1
+fi
+codesign --verify --deep --strict "$APPB"
 
 if [ -n "${SO_APP:-}" ]; then   # só o .app (para instalar e testar)
   rm -rf "$OUT/$NOMEAPP.app"; cp -R "$APPB" "$OUT/"; echo "✅ $OUT/$NOMEAPP.app"; exit 0

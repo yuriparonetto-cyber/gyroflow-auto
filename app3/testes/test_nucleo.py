@@ -1017,3 +1017,23 @@ class TesteContagem(unittest.TestCase):
             self.assertNotIn(str(base), car._timers)
         finally:
             P.notify = antes
+
+
+class TestePermissaoHsp(unittest.TestCase):
+    def test_abrir_ajustes_limpa_so_a_entrada_velha_do_app(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from nucleo import hsp
+        for liberado, exe, limpa, abre in ((True, "/Applications/FlowFPV.app/Contents/x", 0, 0),
+                                           (False, "/Applications/FlowFPV.app/Contents/x", 1, 1),
+                                           (False, "/usr/bin/python3", 0, 1)):
+            feitos = []
+            with mock.patch.object(hsp, "permissao", lambda: liberado), \
+                 mock.patch.object(hsp, "sys", SimpleNamespace(executable=exe)), \
+                 mock.patch.object(hsp.ctypes.cdll, "LoadLibrary", side_effect=OSError("teste")), \
+                 mock.patch.object(hsp.subprocess, "run", lambda cmd, **k: feitos.append(cmd)):
+                hsp.abrir_permissao()
+            lim = [c for c in feitos if "tccutil" in c[0]]
+            self.assertEqual((len(lim), sum(c[0] == "open" for c in feitos)), (limpa, abre))
+            if lim:
+                self.assertEqual(lim[0][1:], ["reset", "Accessibility", "com.paroneto.gyroflowauto3"])

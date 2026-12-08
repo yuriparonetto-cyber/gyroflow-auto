@@ -41,7 +41,7 @@
           <div class="um">
             <div class="t">
               <b>{a.nome}</b>
-              <span class="muted">{ESTADOS[a.estado]?.txt}{p?.pct != null ? ` · ${Math.round(p.pct)}%` : ''}{p?.eta ? ` · falta ${tempo(p.eta)}` : ''}</span>
+              <span class="brilha">{ESTADOS[a.estado]?.txt}</span><span class="muted num">{[p?.pct != null ? `${Math.round(p.pct)}%` : '', p?.eta ? `falta ${tempo(p.eta)}` : ''].filter(Boolean).join(' · ')}</span>
             </div>
             <Progresso pct={p?.pct ?? null} alto={5} />
           </div>
@@ -61,14 +61,14 @@
   </div>
 {/if}
 <style>
-  .gaveta { border-top: 1px solid var(--linha); background: rgba(13, 18, 26, .92); backdrop-filter: blur(16px); }
+  .gaveta { border-top: 1px solid var(--linha); box-shadow: 0 -12px 30px -18px #000; background: rgba(13, 16, 21, .94); backdrop-filter: blur(16px); }
   .barra { display: flex; align-items: center; gap: 14px; padding: 12px 20px; }
   .abre { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--linha);
     background: var(--surf2); color: var(--texto); }
   .abre:hover { background: var(--surf3); }
   .agora { flex: 1; min-width: 0; display: flex; gap: 18px; }
   .um { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .vel { height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--linha); background: var(--surf2); color: var(--muted);
+  .vel { height: 28px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--linha); background: var(--surf2); color: var(--muted);
     font-weight: 650; font-size: 12px; white-space: nowrap; transition: all var(--medio); }
   .vel:hover { background: var(--surf3); color: var(--texto); }
   .vel.on { background: var(--grad); color: #fff; border-color: transparent; }

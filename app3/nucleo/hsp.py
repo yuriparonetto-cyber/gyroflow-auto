@@ -8,6 +8,7 @@ import json
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -49,6 +50,16 @@ def situacao():
 
 def abrir_permissao():
     """Pede a permissão ao macOS (isso põe o app na lista de Acessibilidade) e abre a tela onde se liga a chave."""
+    if permissao():
+        return {"ok": True}
+    if ".app/Contents/" in sys.executable:
+        # Até a 3.4.0 cada versão tinha outra assinatura: a chave da versão anterior aparece ligada na lista,
+        # mas não vale mais. Apaga só a entrada do FlowFPV, para o pedido abaixo criar a certa.
+        try:
+            subprocess.run(["/usr/bin/tccutil", "reset", "Accessibility", "com.paroneto.gyroflowauto3"],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"Não consegui limpar a permissão antiga de Acessibilidade ({e}).", "aviso")
     try:
         ax = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
         cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")

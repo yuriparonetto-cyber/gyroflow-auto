@@ -1,6 +1,7 @@
 <script>
   import { app } from '../lib/estado.svelte.js'
   import Icone from '../comp/Icone.svelte'
+  import Seg from '../comp/Seg.svelte'
   let soErros = $state(false)
   const itens = $derived([...app.historico].reverse().filter((h) => !soErros || h.nivel === 'erro' || h.nivel === 'aviso'))
   const hora = (t) => new Date(t * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -12,7 +13,7 @@
       <h1>O que o app fez</h1>
       <p class="muted">Cada passo — cartões lidos, vídeos copiados, estabilizados, cor aplicada e erros — com a hora. Útil para entender um problema.</p>
     </div>
-    <label class="chk"><input type="checkbox" bind:checked={soErros} /> Só erros e avisos</label>
+    <Seg rotulo="Filtro" valor={soErros} onchange={(v) => (soErros = v)} opcoes={[[false, 'Tudo'], [true, 'Só erros e avisos']]} />
   </header>
   <div class="lista">
     {#each itens as h, i (h.t + h.msg + i)}
@@ -32,7 +33,9 @@
   h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.02em; }
   p { margin: 0; max-width: 620px; }
   .chk { display: flex; gap: 8px; align-items: center; color: var(--muted); white-space: nowrap; }
-  .lista { border-radius: var(--r4); background: var(--surf); border: 1px solid var(--linha); overflow: hidden; }
+  .lista { border-radius: var(--r4); background: var(--surf); border: 1px solid var(--linha); overflow: hidden; box-shadow: var(--relevo); }
+  .item { transition: background var(--rapido); }
+  .item:hover { background: var(--surf2); }
   .item { display: flex; gap: 12px; align-items: flex-start; padding: 11px 18px; border-bottom: 1px solid var(--linha); }
   .item:last-child { border-bottom: none; }
   .ic { color: var(--ok); padding-top: 2px; }

@@ -4,6 +4,7 @@
   import { app, carregar, iniciarEventos, projetoAtivo, toast, ATIVOS } from './lib/estado.svelte.js'
   import { post } from './lib/api.js'
   import Icone from './comp/Icone.svelte'
+  import Seg from './comp/Seg.svelte'
   import Logo from './comp/Logo.svelte'
   import Helice from './comp/Helice.svelte'
   import Abertura from './comp/Abertura.svelte'
@@ -28,6 +29,10 @@
 
   const NAV = [['inicio', 'Início', 'inicio'], ['projeto', 'Projeto', 'pasta'], ['historico', 'Histórico', 'relogio'], ['ajustes', 'Ajustes do app', 'ajustes']]
   const proj = $derived(projetoAtivo())
+  // troca de tela (depois da abertura): os blocos entram em cascata
+  let trocou = $state(false)
+  let telaVista = app.tela
+  $effect(() => { if (app.tela !== telaVista) { telaVista = app.tela; trocou = true } })
   const trabalhando = $derived(Object.values(app.clipes).filter((c) => ATIVOS.includes(c.estado)).length)
 
   // ---- arrastar e soltar: a zona decide o que acontece
@@ -81,11 +86,12 @@
       <span class="pouso" bind:this={pouso}><Logo tam={36} /></span>
       <div><b>Flow<i>FPV</i></b><span class="dim">by Paroneto</span></div>
     </div>
-    <div class="modo" role="radiogroup" aria-label="Modo de trabalho">
-      <i class="pilula" class:dir={manual}></i>
-      <button class:on={!manual} onclick={() => mudarModo('automatico')} title="Plugou o cartão ou arrastou: já sai estabilizado">Automático</button>
-      <button class:on={manual} onclick={() => mudarModo('manual')} title="Arraste os vídeos, ajuste cada um e exporte quando quiser">Manual</button>
+    <div class="modo">
+      <Seg viva cheio rotulo="Modo de trabalho" valor={manual ? 'manual' : 'automatico'} onchange={mudarModo}
+        opcoes={[['automatico', 'Automático', null, 'Plugou o cartão ou arrastou: já sai estabilizado'],
+          ['manual', 'Manual', null, 'Arraste os vídeos, ajuste cada um e exporte quando quiser']]} />
     </div>
+    <div class="caps rot-nav">Menu</div>
     <nav>
       {#each NAV as [k, txt, ic]}
         <button class:on={app.tela === k} onclick={() => (app.tela = k)}>
@@ -93,12 +99,14 @@
           {#if k === 'projeto' && trabalhando}<em class="num">{trabalhando}</em>{/if}
         </button>
       {/each}
+      <i class="ind" aria-hidden="true" style:transform="translateY({Math.max(0, NAV.findIndex((n) => n[0] === app.tela)) * 40}px)"></i>
     </nav>
     {#if proj}
-      <div class="proj-atual">
-        <div class="caps">Salvando em</div>
-        <b title={proj.pasta}>{proj.nome}</b>
-      </div>
+      <button class="proj-atual" onclick={() => (app.tela = 'projeto')} title={proj.exportar || proj.pasta}>
+        <span class="pi"><Icone nome="pasta" tam={16} /></span>
+        <span class="pt"><span class="caps">Salvando em</span><b>{proj.nome}</b></span>
+        <span class="ps"><Icone nome="seta" tam={14} /></span>
+      </button>
     {/if}
     {#if app.atualizacao}
       <button class="nova" onclick={() => post('atualizacao/baixar', {})} title="Baixa o instalador novo; abra e instale por cima">
@@ -115,7 +123,7 @@
       <div class="carregando">{#if !erro}<Helice tam={54} />{/if}<span>{erro ? `Não conectou ao núcleo: ${erro}` : 'Ligando…'}</span></div>
     {:else}
       {#key app.tela}
-        <div class="vista" in:fly={{ y: 10, duration: 260, delay: 60 }} out:fade={{ duration: 80 }}>
+        <div class="vista" class:troca={trocou} out:fade={{ duration: 80 }}>
           {#if app.tela === 'inicio'}<Inicio />
           {:else if app.tela === 'projeto'}<Projeto />
           {:else if app.tela === 'historico'}<Historico />
@@ -145,53 +153,71 @@
 
 <style>
   .app { display: grid; grid-template-columns: 232px 1fr; height: 100vh; }
-  aside { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 18px 14px; background: var(--bg2); border-right: 1px solid var(--linha); }
-  .marca { display: flex; align-items: center; gap: 10px; padding: 4px 8px 18px; }
+  aside { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 18px 12px 14px; border-right: 1px solid var(--linha);
+    background: linear-gradient(180deg, #0f1218, var(--bg2) 40%); }
+  .marca { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
   .marca div:last-child { display: flex; flex-direction: column; line-height: 1.2; }
+  .marca b { font-size: 15px; letter-spacing: -.01em; }
   .marca span.dim { font-size: 11.5px; }
   .pouso { display: flex; flex: none; }
   .marca.voando .pouso { visibility: hidden; }
   .marca b i { font-style: normal; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .logo { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: var(--grad); color: #fff; box-shadow: var(--sombra-viva); }
-  .modo { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; margin: 0 4px 14px; border-radius: 12px;
-    background: var(--surf); border: 1px solid var(--linha); }
-  .modo button { position: relative; z-index: 1; height: 30px; border: none; background: none; color: var(--muted); font-weight: 650; font-size: 12.5px;
-    border-radius: 9px; transition: color var(--medio); }
-  .modo button.on { color: #fff; }
-  .pilula { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 9px; background: var(--grad);
-    box-shadow: var(--sombra-viva); transition: transform 320ms var(--suave); }
-  .pilula.dir { transform: translateX(100%); }
-  nav { display: flex; flex-direction: column; gap: 2px; margin-bottom: auto; }
-  nav button { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border: none; border-radius: 11px; background: none;
-    color: var(--muted); font-weight: 600; text-align: left; position: relative; transition: background var(--medio), color var(--medio); }
-  nav button:hover { background: var(--surf); color: var(--texto); }
-  nav button.on { background: var(--surf2); color: var(--texto); }
-  nav button.on::before { content: ''; position: absolute; left: -14px; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--grad); }
+  .modo { margin: 0 2px 12px; }
+  .rot-nav { padding: 6px 12px 4px; font-size: 10px; }
+  nav { position: relative; display: flex; flex-direction: column; margin-bottom: auto; }
+  nav button { position: relative; z-index: 1; display: flex; align-items: center; gap: 11px; height: 40px; padding: 0 12px; border: none; border-radius: 10px; background: none;
+    color: var(--muted); font-weight: 600; text-align: left; transition: color var(--rapido) ease-out; }
+  nav button:hover { color: var(--texto); }
+  nav button.on { color: var(--texto); }
+  nav button :global(svg) { transition: transform var(--medio) var(--suave), color var(--rapido); }
+  nav button:hover :global(svg) { transform: scale(1.08); }
+  nav button.on :global(svg) { color: var(--ciano); }
+  /* o destaque do item ativo desliza de um item para o outro */
+  .ind { position: absolute; left: 0; right: 0; top: 0; height: 40px; border-radius: 10px; background: var(--surf2); border: 1px solid var(--linha);
+    box-shadow: var(--relevo); pointer-events: none; transition: transform var(--medio) var(--suave); }
+  .ind::before { content: ''; position: absolute; left: -13px; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--grad); }
   nav span { flex: 1; }
   nav em { font-style: normal; font-size: 11px; font-weight: 700; background: var(--violeta); color: #fff; border-radius: 99px; padding: 1px 7px; }
-  .proj-atual { padding: 12px; border-radius: var(--r2); background: var(--surf); border: 1px solid var(--linha); display: flex; flex-direction: column; gap: 4px; }
-  .proj-atual b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .proj-atual { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: var(--r2); background: var(--surf); border: 1px solid var(--linha);
+    color: var(--texto); text-align: left; box-shadow: var(--relevo); transition: border-color var(--rapido), background var(--rapido); }
+  .proj-atual:hover { border-color: var(--linha2); background: var(--surf2); }
+  .pi { width: 30px; height: 30px; flex: none; border-radius: 8px; display: grid; place-items: center; color: var(--ciano); background: rgba(34, 211, 238, .1); }
+  .pt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .pt .caps { font-size: 9.5px; }
+  .pt b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ps { display: flex; color: var(--dim); transition: transform var(--medio) var(--suave), color var(--rapido); }
+  .proj-atual:hover .ps { transform: translateX(2px); color: var(--texto); }
   .nova { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px 12px; border-radius: var(--r2); text-align: left;
     border: 1px solid rgba(139, 92, 246, .45); background: linear-gradient(120deg, rgba(139, 92, 246, .2), rgba(34, 211, 238, .08)); color: var(--texto);
     transition: border-color var(--medio); }
   .nova:hover { border-color: rgba(139, 92, 246, .8); }
   .nova span { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); line-height: 1.3; }
   .nova b { color: var(--texto); font-size: 12.5px; }
-  .status { display: flex; align-items: center; gap: 8px; padding: 10px 12px 2px; font-size: 12.5px; color: var(--ok); font-weight: 600; }
-  .status i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent); }
+  .status { display: flex; align-items: center; gap: 8px; padding: 10px 12px 2px; font-size: 12px; color: var(--ok); font-weight: 600; }
+  .status i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px rgba(52, 211, 153, .18); animation: vivo 2.4s ease-in-out infinite; }
   .status.off { color: var(--aviso); }
+  .status.off i { box-shadow: 0 0 0 3px rgba(251, 191, 36, .18); }
+  @keyframes vivo { 50% { opacity: .45; } }
+  .vista.troca :global(.tela > *) { animation: revela 500ms var(--suave) backwards; }
+  .vista.troca :global(.tela > *:nth-child(2)) { animation-delay: 40ms; }
+  .vista.troca :global(.tela > *:nth-child(3)) { animation-delay: 80ms; }
+  .vista.troca :global(.tela > *:nth-child(4)) { animation-delay: 120ms; }
+  .vista.troca :global(.tela > *:nth-child(n + 5)) { animation-delay: 160ms; }
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
   .vista { flex: 1; overflow: auto; }
   .carregando { flex: 1; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; color: var(--muted); }
   /* a tela se montando depois da abertura: cada peça entra acesa e assenta */
   .monta aside > :not(.marca), .monta nav button, .monta main :global(.tela > *), .monta .carregando { animation: monta 720ms var(--suave) both; }
   .monta nav { animation: none; }
+  .monta .ind { animation-delay: 240ms; }
   .monta .marca > div { animation: desliza 520ms var(--suave) 620ms both; }
   .monta .modo { animation-delay: 160ms; }
   .monta nav button:nth-child(1) { animation-delay: 240ms; }
   .monta nav button:nth-child(2) { animation-delay: 310ms; }
   .monta nav button:nth-child(3) { animation-delay: 380ms; }
   .monta nav button:nth-child(4) { animation-delay: 450ms; }
+  .monta .rot-nav { animation-delay: 200ms; }
   .monta .proj-atual { animation-delay: 540ms; }
   .monta .nova { animation-delay: 600ms; }
   .monta .status { animation-delay: 660ms; }

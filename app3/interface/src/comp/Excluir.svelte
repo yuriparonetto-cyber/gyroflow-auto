@@ -2,7 +2,8 @@
   // Confirmação de excluir vídeo ou projeto. app.excluir = { tipo: 'clipe' | 'projeto', id, nome }
   import { app, toast, clipesDe } from '../lib/estado.svelte.js'
   import { post } from '../lib/api.js'
-  import { fade, scale } from 'svelte/transition'
+  import { fade } from 'svelte/transition'
+  import { janela } from '../lib/efeitos.js'
   import Botao from './Botao.svelte'
   import Icone from './Icone.svelte'
   import Toggle from './Toggle.svelte'
@@ -35,7 +36,7 @@
 <svelte:window onkeydowncapture={tecla} />
 {#if x}
   <div class="fundo" transition:fade={{ duration: 160 }} onclick={fechar} role="presentation"></div>
-  <div class="caixa" role="alertdialog" aria-modal="true" aria-label="Confirmar exclusão" transition:scale={{ start: .96, duration: 200 }}>
+  <div class="caixa" role="alertdialog" aria-modal="true" aria-label="Confirmar exclusão" in:janela={{ duration: 250 }} out:janela={{ duration: 150 }}>
     <div class="ic"><Icone nome="lixo" tam={22} /></div>
     <h2>Excluir {proj ? 'o projeto ' : ''}{x.nome}?</h2>
     <p class="muted">

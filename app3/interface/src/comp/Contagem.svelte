@@ -2,7 +2,8 @@
   // Modo automático: contagem grande, em qualquer tela, antes de começar a estabilizar o cartão
   import { app } from '../lib/estado.svelte.js'
   import { post } from '../lib/api.js'
-  import { fade, scale } from 'svelte/transition'
+  import { fade } from 'svelte/transition'
+  import { janela } from '../lib/efeitos.js'
   import Botao from './Botao.svelte'
   let agora = $state(Date.now())
   const c = $derived(app.cartoes.find((x) => x.comeca && x.novos))
@@ -20,7 +21,7 @@
 <svelte:window onkeydown={(e) => { if (c && e.key === 'Escape') cancelar() }} />
 {#if c}
   <div class="fundo" transition:fade={{ duration: 180 }}></div>
-  <div class="caixa" role="dialog" aria-label="Contagem para estabilizar" transition:scale={{ start: .92, duration: 260 }}>
+  <div class="caixa" role="dialog" aria-label="Contagem para estabilizar" in:janela={{ duration: 250 }} out:janela={{ duration: 150 }}>
     <div class="caps">{c.camera} · {c.nome}</div>
     <h2>Estabilizar {c.novos === 1 ? '1 vídeo novo' : `${c.novos} vídeos novos`}</h2>
     <div class="anel">

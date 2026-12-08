@@ -27,7 +27,7 @@
 <aside class="painel" transition:fly={{ x: 40, duration: 260, opacity: 0 }}>
   <header>
     <div>
-      <b>Exportação</b>
+      <b>Ajustes de exportação</b>
       <div class="muted">Vale para os vídeos novos. Para mudar um só, abra ele.</div>
     </div>
     <button class="x" onclick={onfechar} aria-label="Fechar"><Icone nome="x" /></button>
@@ -44,7 +44,7 @@
 
 <style>
   .painel { width: 340px; flex: none; display: flex; flex-direction: column; min-height: 0; max-height: calc(100vh - 140px); position: sticky; top: 20px;
-    background: var(--bg2); border: 1px solid var(--linha2); border-radius: var(--r4); overflow: hidden; }
+    background: var(--surf); border: 1px solid var(--linha2); border-radius: var(--r4); overflow: hidden; box-shadow: var(--relevo), var(--sombra); }
   header { display: flex; justify-content: space-between; gap: 10px; padding: 16px 16px 6px; }
   header .muted { font-size: 12px; margin-top: 2px; }
   .x { background: none; border: none; color: var(--muted); padding: 4px; border-radius: 8px; display: flex; align-self: flex-start; }

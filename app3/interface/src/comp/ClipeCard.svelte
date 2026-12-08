@@ -4,6 +4,7 @@
   import Etiqueta from './Etiqueta.svelte'
   import Progresso from './Progresso.svelte'
   import Icone from './Icone.svelte'
+  import { luz } from '../lib/efeitos.js'
   let { clipe, indice = 0, onabrir, selecionado = false } = $props()
   const ativo = $derived(ATIVOS.includes(clipe.estado) && clipe.estado !== 'na_fila')
   const pct = $derived(clipe.progresso?.pct ?? null)
@@ -15,7 +16,7 @@
   const tamQuadro = $derived(razao >= CAIXA ? { w: 100, h: (CAIXA / razao) * 100 } : { w: (razao / CAIXA) * 100, h: 100 })
   const podeIniciar = $derived(['novo', 'desatualizado', 'erro', 'cancelado'].includes(clipe.estado))
 </script>
-<div class="clipe" data-clipe={clipe.id} class:selecionado role="button" tabindex="0" style:--i={indice}
+<div class="clipe" use:luz data-clipe={clipe.id} class:selecionado role="button" tabindex="0" style:--i={indice}
   onclick={() => onabrir?.(clipe)} onkeydown={(e) => e.key === 'Enter' && onabrir?.(clipe)}>
   <div class="mini" style:--c={ESTADOS[clipe.estado]?.cor}>
     {#if clipe.miniatura}
@@ -48,7 +49,7 @@
   </div>
 </div>
 <style>
-  .clipe { border-radius: var(--r3); background: var(--surf); border: 1px solid var(--linha); overflow: hidden;
+  .clipe { border-radius: var(--r3); background: var(--surf); border: 1px solid var(--linha); overflow: hidden; box-shadow: var(--relevo);
     transition: transform var(--medio) var(--suave), border-color var(--medio), box-shadow var(--medio);
     animation: entra 420ms var(--suave) backwards; animation-delay: calc(var(--i) * 30ms); }
   .clipe:hover { transform: translateY(-3px); border-color: var(--linha2); box-shadow: var(--sombra); }
@@ -63,7 +64,7 @@
     box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 8px 24px -8px #000;
     transition: width 360ms var(--suave), height 360ms var(--suave); }
   @keyframes aparece { from { opacity: 0; } }
-  .dur, .prop, .cor { position: absolute; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+  .dur, .prop, .cor { z-index: 1; position: absolute; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
     background: rgba(0, 0, 0, .55); backdrop-filter: blur(6px); color: var(--texto); }
   .dur { right: 8px; bottom: 8px; }
   .prop { left: 8px; bottom: 8px; color: var(--ciano); }
@@ -71,7 +72,7 @@
   .corpo { padding: 10px 12px 12px; }
   .nome { font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; }
   .linha { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .ir { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--linha2); background: var(--surf2); color: var(--texto);
+  .ir { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--linha2); background: var(--surf2); color: var(--texto);
     display: grid; place-items: center; transition: background var(--medio), transform var(--rapido); }
   .ir:hover { background: var(--violeta); border-color: transparent; }
   .lixo { margin-left: auto; color: var(--muted); background: transparent; border-color: transparent; }

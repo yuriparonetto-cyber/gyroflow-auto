@@ -1,15 +1,15 @@
 /* Gyroflow Auto 3 — sistema visual */
 :root {
-  --bg: #090c12;
-  --bg2: #0d121a;
-  --surf: #121823;
-  --surf2: #1a2230;
-  --surf3: #222c3d;
-  --linha: #243044;
-  --linha2: #2f3d55;
-  --texto: #eaf0fa;
-  --muted: #94a0b6;
-  --dim: #5c6880;
+  --bg: #090b0f;
+  --bg2: #0d1015;
+  --surf: #13171e;
+  --surf2: #1a1f28;
+  --surf3: #252b36;
+  --linha: #222934;
+  --linha2: #313947;
+  --texto: #eef1f6;
+  --muted: #98a2b3;
+  --dim: #626c7d;
   --violeta: #8b5cf6;
   --ciano: #22d3ee;
   --grad: linear-gradient(100deg, #8b5cf6 0%, #6d7cf7 45%, #22d3ee 100%);
@@ -18,18 +18,20 @@
   --erro: #f87171;
   --azul: #60a5fa;
 
-  --r1: 8px;
-  --r2: 12px;
-  --r3: 16px;
-  --r4: 22px;
-  --sombra: 0 10px 30px -12px rgba(0, 0, 0, .65), 0 2px 6px -2px rgba(0, 0, 0, .4);
-  --sombra-viva: 0 18px 40px -16px rgba(139, 92, 246, .45);
+  --r1: 6px;
+  --r2: 10px;
+  --r3: 14px;
+  --r4: 18px;
+  --sombra: 0 14px 34px -14px rgba(0, 0, 0, .7), 0 2px 6px -2px rgba(0, 0, 0, .45);
+  --sombra-viva: 0 14px 34px -16px rgba(109, 124, 247, .6);
+  --relevo: inset 0 1px 0 rgba(255, 255, 255, .055);
 
-  --rapido: 120ms;
-  --medio: 220ms;
-  --lento: 360ms;
-  --suave: cubic-bezier(.2, .8, .2, 1);
-  --mola: cubic-bezier(.34, 1.4, .64, 1);
+  /* escala de movimento (transitions.dev): abrir é mais lento que fechar; uma curva só para posição e tamanho */
+  --rapido: 150ms;
+  --medio: 250ms;
+  --lento: 400ms;
+  --suave: cubic-bezier(.22, 1, .36, 1);
+  --mola: cubic-bezier(.34, 1.36, .64, 1);
 
   --fonte: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
@@ -70,6 +72,27 @@ input:focus-visible, button:focus-visible, [tabindex]:focus-visible {
 ::-webkit-scrollbar-thumb { background: var(--surf3); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--linha2); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* painel padrão das telas */
+.painel-ui { border-radius: var(--r4); background: var(--surf); border: 1px solid var(--linha); box-shadow: var(--relevo); }
+
+/* luz que segue o ponteiro (use:luz): um clarão por dentro e a borda acesa perto do cursor */
+.luz { position: relative; }
+.luz::before, .luz::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; z-index: 2;
+  transition: opacity var(--medio) ease-out; }
+.luz::after { background: radial-gradient(260px circle at var(--lx, 50%) var(--ly, 0), rgba(139, 92, 246, .11), transparent 68%); }
+.luz::before { padding: 1px; background: radial-gradient(200px circle at var(--lx, 50%) var(--ly, 0), rgba(34, 211, 238, .6), rgba(139, 92, 246, .28) 45%, transparent 72%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.luz:hover::before, .luz:hover::after { opacity: 1; }
+
+/* texto de "trabalhando": uma faixa de luz atravessa as letras */
+.brilha { background: linear-gradient(100deg, var(--muted) 35%, #fff 50%, var(--muted) 65%) 0 0 / 220% 100%; -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; animation: brilha 2.2s linear infinite; }
+@keyframes brilha { from { background-position: 120% 0; } to { background-position: -100% 0; } }
+
+/* troca de tela: cada bloco sobe do desfoque, um depois do outro */
+@keyframes revela { from { opacity: 0; transform: translateY(12px); filter: blur(3px); } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }

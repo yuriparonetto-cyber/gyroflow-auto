@@ -4,6 +4,7 @@
   import ClipeCard from '../comp/ClipeCard.svelte'
   import Botao from '../comp/Botao.svelte'
   import Icone from '../comp/Icone.svelte'
+  import Seg from '../comp/Seg.svelte'
   import PainelExportacao from '../comp/PainelExportacao.svelte'
   const proj = $derived(projetoAtivo())
   const clipes = $derived(proj ? clipesDe(proj.id) : [])
@@ -61,13 +62,13 @@
           </button>
           <button class="trocar" onclick={trocarPasta}>Mudar</button>
           {#if proj.exportar}<button class="trocar" onclick={() => exportarEm(null)}>Voltar para a pasta do projeto</button>{/if}
+          <span class="dim">·</span>
+          <button class="trocar apagar" onclick={() => (app.excluir = { tipo: 'projeto', id: proj.id, nome: proj.nome })}>Excluir projeto</button>
         </div>
       </div>
       <div class="acoes">
-        <Botao tipo="sutil" icone="lixo" onclick={() => (app.excluir = { tipo: 'projeto', id: proj.id, nome: proj.nome })}>Excluir projeto</Botao>
         <Botao tipo="sutil" icone="mais" onclick={() => (criando = !criando)}>Novo projeto</Botao>
         <Botao tipo="fantasma" icone="filme" onclick={adicionar}>Adicionar vídeos</Botao>
-        <Botao tipo={mostraLateral ? 'sutil' : 'fantasma'} icone="ajustes" onclick={() => (lateral = !mostraLateral)}>Exportação</Botao>
         {#if esperando.length}
           <Botao tipo="primario" icone="play" onclick={() => post('clipes/estabilizar', { ids: esperando.map((c) => c.id) })}>
             {manual ? 'Exportar' : 'Estabilizar'} {esperando.length}
@@ -87,12 +88,13 @@
   {/if}
 
   {#if proj}
-    <div class="filtros">
-      {#each Object.entries(FILTROS) as [k, txt]}
-        <button class:on={filtro === k} onclick={() => (filtro = k)}>
-          {txt}<span class="num">{k === 'todos' ? clipes.length : clipes.filter((c) => grupo(c) === k).length}</span>
-        </button>
-      {/each}
+    <div class="barra">
+      <Seg rotulo="Filtro" valor={filtro} onchange={(k) => (filtro = k)}
+        opcoes={Object.entries(FILTROS).map(([k, txt]) => [k, txt, k === 'todos' ? clipes.length : clipes.filter((c) => grupo(c) === k).length])} />
+      <button class="painel-b" class:on={mostraLateral} aria-pressed={mostraLateral} onclick={() => (lateral = !mostraLateral)}
+        title="Como os vídeos novos vão sair: estabilização, cor e corte">
+        <Icone nome="ajustes" tam={16} /> Ajustes de exportação <span class="chev"><Icone nome="seta" tam={14} /></span>
+      </button>
     </div>
     <div class="corpo">
     <div class="lista">
@@ -118,24 +120,27 @@
   .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; }
   header { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; }
   .titulo { min-width: 0; }
-  h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.02em; }
+  h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.025em; }
   .pasta { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; padding: 2px 0; font-size: 12.5px; max-width: 520px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .onde { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
   .trocar { background: none; border: none; padding: 2px 0; color: var(--ciano); font-size: 12.5px; font-weight: 650; }
   .trocar:hover { text-decoration: underline; }
+  .apagar { color: var(--muted); }
+  .apagar:hover { color: var(--erro); }
   .pasta:hover { color: var(--ciano); }
   .acoes { display: flex; gap: 8px; flex-wrap: wrap; }
   .novo { display: flex; gap: 10px; animation: abre 260ms var(--suave); }
-  .novo input { flex: 1; height: 44px; border-radius: 12px; border: 1px solid var(--linha2); background: var(--surf); padding: 0 16px; font-size: 15px;
+  .novo input { flex: 1; height: 44px; border-radius: 12px; color: var(--texto); border: 1px solid var(--linha2); background: var(--surf); padding: 0 16px; font-size: 15px;
     user-select: text; transition: border-color var(--medio); }
   .novo input:focus { outline: none; border-color: var(--violeta); }
-  .filtros { display: flex; gap: 6px; }
-  .filtros button { display: flex; gap: 8px; align-items: center; height: 32px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--linha);
-    background: transparent; color: var(--muted); font-weight: 600; font-size: 12.5px; transition: all var(--medio) var(--suave); }
-  .filtros button:hover { color: var(--texto); }
-  .filtros button.on { background: var(--surf2); color: var(--texto); border-color: var(--linha2); }
-  .filtros span { font-size: 11px; color: var(--dim); }
+  .barra { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .painel-b { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 12px; border-radius: 11px; border: 1px solid var(--linha);
+    background: var(--bg2); color: var(--muted); font-weight: 600; font-size: 12.5px; transition: color var(--rapido), border-color var(--rapido), background var(--rapido); }
+  .painel-b:hover { color: var(--texto); border-color: var(--linha2); }
+  .painel-b.on { color: var(--texto); background: var(--surf2); border-color: var(--linha2); }
+  .chev { display: flex; color: var(--dim); transition: transform var(--medio) var(--suave); }
+  .painel-b.on .chev { transform: rotate(180deg); color: var(--ciano); }
   .corpo { display: flex; gap: 18px; align-items: flex-start; }
   .lista { flex: 1; min-width: 0; }
   .grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
