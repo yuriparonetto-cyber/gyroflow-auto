@@ -4,6 +4,7 @@ import os
 import threading
 from pathlib import Path
 
+from . import hsp as HSP
 from . import plataforma as P
 from .base import eventos, garantir_pastas, log
 from .estado import Estado
@@ -36,7 +37,7 @@ class Nucleo:
         from .atualizar import Atualizacao
         from .servidor import VERSAO
         self.atualizacao = Atualizacao(VERSAO)
-        log("Gyroflow Auto 3 ligado.")
+        log(f"{P.NOME_APP} ligado.")
 
     def _novos_clipes(self):
         """Clipe novo (já copiado): prepara o vídeo leve e a miniatura em segundo plano."""
@@ -55,8 +56,10 @@ class Nucleo:
             f = self.estado.foto()
             f.update(fila=self.fila.foto(), versao=VERSAO, plataforma="mac" if P.IS_MAC else "windows",
                      cartoes=list(self.cartoes.pendentes.values()) if self.cartoes else [],
-                     atualizacao=self.atualizacao.nova)
+                     atualizacao=self.atualizacao.nova, hsp=HSP.situacao())
             return f
+        if rota == "hsp":
+            return HSP.situacao()
         if rota == "historico":
             return {"linhas": ultimas_linhas(int((q.get("n") or ["300"])[0]))}
         if rota == "previa/dados":
@@ -128,6 +131,8 @@ class Nucleo:
             if getattr(self, "mostrar_janela", None):
                 self.mostrar_janela()
             return {"ok": True}
+        if rota == "hsp/permissao":        # abre Ajustes do Sistema > Acessibilidade
+            return HSP.abrir_permissao()
         if rota == "atualizacao/baixar":   # abre o instalador novo no navegador
             return self.atualizacao.baixar()
         if rota == "mostrar":              # abre a pasta / mostra o arquivo no Finder ou Explorer

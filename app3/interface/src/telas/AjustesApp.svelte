@@ -30,6 +30,14 @@
       <Toggle ligado={app.prefs.guardar_brutos} onchange={(v) => salvar({ guardar_brutos: v })} />
     </div>
     <div class="item">
+      <div><b>Velocidade da exportação</b><div class="muted">Padrão: um vídeo por vez, o computador fica mais livre para você trabalhar. Rápida: dois vídeos ao mesmo tempo, usando tudo da placa de vídeo — a fila termina em bem menos tempo quando há dois vídeos ou mais (com um só não muda). O resultado de cada vídeo é o mesmo.</div></div>
+      <div class="seg">
+        {#each [['padrao', 'Padrão'], ['rapida', 'Rápida']] as [v, t]}
+          <button class:on={(app.prefs.velocidade || 'padrao') === v} onclick={() => salvar({ velocidade: v })}>{t}</button>
+        {/each}
+      </div>
+    </div>
+    <div class="item">
       <div><b>Formato do vídeo</b><div class="muted">H.265 sai menor e mantém 10-bit. H.264 abre em qualquer lugar.</div></div>
       <div class="seg">
         {#each [['H.265/HEVC', 'H.265'], ['H.264/AVC', 'H.264']] as [v, t]}
@@ -42,7 +50,7 @@
       <Botao onclick={async () => { const p = await nativo()?.escolher_app(); if (p) salvar({ gyroflow: p }) }}>Escolher</Botao>
     </div>
   </section>
-  <p class="dim">Gyroflow Auto {app.versao} · by Paroneto</p>
+  <p class="dim">FlowFPV {app.versao} · by Paroneto</p>
 </div>
 <style>
   .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 860px; }

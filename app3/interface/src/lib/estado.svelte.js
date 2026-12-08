@@ -11,20 +11,21 @@ export const app = $state({
   ativo: null,
   projetos: [],
   clipes: {},
-  fila: { ordem: [], atual: null, pausada: false },
+  fila: { ordem: [], atual: null, atuais: [], pausada: false },
   cartoes: [],
   historico: [],
   tela: 'inicio',          // inicio | projeto | historico | ajustes
   clipeAberto: null,       // editor aberto por cima da tela
   toasts: [],
   atualizacao: null,       // {v, url} quando há versão nova publicada
+  hsp: { suporta: false, instalado: false, permissao: false },   // HyperSmooth Pro (GoPro Player)
 })
 
 export async function carregar() {
   const f = await get('foto')
   Object.assign(app, {
     versao: f.versao, plataforma: f.plataforma, prefs: f.prefs, padrao: f.padrao, ativo: f.ativo,
-    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao,
+    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao, hsp: f.hsp || app.hsp,
     clipes: Object.fromEntries(f.clipes.map((c) => [c.id, c])),
   })
   try {
@@ -102,6 +103,9 @@ export const projetoAtivo = () => app.projetos.find((p) => p.id === app.ativo) |
 export const clipesDe = (pid) =>
   Object.values(app.clipes).filter((c) => c.projeto === pid).sort((a, b) => (a.criado || 0) - (b.criado || 0))
 export const clipeAtual = () => (app.fila.atual ? app.clipes[app.fila.atual] : null)
+// na exportação rápida rodam dois ao mesmo tempo
+export const clipesAtuais = () =>
+  (app.fila.atuais || (app.fila.atual ? [app.fila.atual] : [])).map((id) => app.clipes[id]).filter(Boolean)
 export const ATIVOS = ['copiando', 'na_fila', 'juntando', 'analisando', 'estabilizando', 'aplicando_cor']
 
 export const ESTADOS = {

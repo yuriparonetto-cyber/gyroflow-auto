@@ -1,12 +1,12 @@
 <script>
-  import { app, clipeAtual, clipesDe, projetoAtivo, ESTADOS, tempo, encurtar } from '../lib/estado.svelte.js'
+  import { app, clipesAtuais, clipesDe, projetoAtivo, ESTADOS, tempo, encurtar } from '../lib/estado.svelte.js'
   import { post } from '../lib/api.js'
   import CartaoAviso from '../comp/CartaoAviso.svelte'
   import Progresso from '../comp/Progresso.svelte'
   import Botao from '../comp/Botao.svelte'
   import Icone from '../comp/Icone.svelte'
   import { fade } from 'svelte/transition'
-  const atual = $derived(clipeAtual())
+  const atuais = $derived(clipesAtuais())
   const proj = $derived(projetoAtivo())
   const clipes = $derived(proj ? clipesDe(proj.id) : [])
   const conta = $derived({
@@ -15,7 +15,6 @@
     novos: clipes.filter((c) => ['novo', 'desatualizado', 'erro', 'cancelado'].includes(c.estado)).length,
   })
   const recentes = $derived([...app.projetos].sort((a, b) => (b.criado || 0) - (a.criado || 0)).slice(0, 6))
-  const p = $derived(atual?.progresso)
   const hora = new Date().getHours()
   const saudacao = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'
 </script>
@@ -30,21 +29,24 @@
 
   {#each app.cartoes as c (c.id)}<CartaoAviso cartao={c} />{/each}
 
-  <section class="agora" class:vivo={!!atual}>
-    {#if atual}
-      <div class="caps">Agora</div>
-      <div class="linha">
-        <div class="tit">
-          <h2>{atual.nome}</h2>
-          <span class="muted">{ESTADOS[atual.estado]?.txt} · {atual.ajustes?.estab?.proporcao}{atual.ajustes?.cor?.ativa ? ' · com cor' : ''}</span>
+  <section class="agora" class:vivo={atuais.length > 0}>
+    {#if atuais.length}
+      <div class="caps">{atuais.length > 1 ? 'Agora · exportação rápida' : 'Agora'}</div>
+      {#each atuais as atual, i (atual.id)}
+        {@const p = atual.progresso}
+        <div class="linha" class:outro={i > 0}>
+          <div class="tit">
+            <h2>{atual.nome}</h2>
+            <span class="muted">{ESTADOS[atual.estado]?.txt} · {atual.ajustes?.estab?.motor === 'hsp' ? 'HyperSmooth Pro' : atual.ajustes?.estab?.proporcao}{atual.ajustes?.cor?.ativa ? ' · com cor' : ''}</span>
+          </div>
+          <div class="pct num grad-texto">{p?.pct != null ? Math.round(p.pct) + '%' : ''}</div>
         </div>
-        <div class="pct num grad-texto">{p?.pct != null ? Math.round(p.pct) + '%' : ''}</div>
-      </div>
-      <Progresso pct={p?.pct ?? null} alto={10} />
-      <div class="rodape muted num">
-        <span>{p?.eta ? `Falta ${tempo(p.eta)}` : 'Calculando o tempo…'}</span>
-        <span>{app.fila.ordem.length ? `Depois: ${app.fila.ordem.length} na fila` : 'Último da fila'}</span>
-      </div>
+        <Progresso pct={p?.pct ?? null} alto={10} />
+        <div class="rodape muted num">
+          <span>{p?.eta ? `Falta ${tempo(p.eta)}` : 'Calculando o tempo…'}</span>
+          {#if i === atuais.length - 1}<span>{app.fila.ordem.length ? `Depois: ${app.fila.ordem.length} na fila` : 'Último da fila'}</span>{/if}
+        </div>
+      {/each}
     {:else}
       <div class="ocioso" in:fade>
         <div class="anel"><Icone nome="ok" tam={22} /></div>
@@ -102,6 +104,7 @@
   section { border-radius: var(--r4); background: var(--surf); border: 1px solid var(--linha); padding: 20px 22px; }
   .agora.vivo { background: linear-gradient(140deg, rgba(139, 92, 246, .12), var(--surf) 55%); border-color: rgba(139, 92, 246, .3); }
   .agora .linha { display: flex; align-items: flex-end; justify-content: space-between; margin: 6px 0 14px; gap: 20px; }
+  .agora .linha.outro { margin-top: 22px; }
   .tit { min-width: 0; }
   .tit h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pct { font-size: 42px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }

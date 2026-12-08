@@ -235,7 +235,7 @@ class Cartoes:
                     self.fila.enfileirar(c["id"])
             if guardar:
                 log(f"Cópia terminada: pode tirar o cartão. Estabilizando {len(clipes)} vídeo(s).")
-                P.notify("Gyroflow Auto", "Cópia terminada — pode tirar o cartão.")
+                P.notify(P.NOME_APP, "Cópia terminada — pode tirar o cartão.")
         except Exception as e:
             log(f"Erro ao importar: {e}", "erro")
         finally:

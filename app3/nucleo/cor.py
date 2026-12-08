@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -13,6 +14,9 @@ from .base import DADOS, LUTS, log  # noqa: F401  (LUTS também é usado pelo vi
 from .midia import FFMPEG, FFPROBE
 
 LUT_CAMERA = {"DJI": "dlogm_rec709.cube", "GoPro": "gplog_rec709.cube"}
+
+
+_LUT = threading.Lock()
 
 
 def lut_camera(camera):
@@ -26,11 +30,12 @@ def lut_final(camera, params, tamanho=33):
     if not conv:
         return None
     pasta = DADOS / "luts"
-    pasta.mkdir(parents=True, exist_ok=True)
-    p = LK.completar(params)
-    if p.get("look") and not (pasta / p["look"]).exists() and (LUTS / p["look"]).exists():
-        (pasta / p["look"]).write_bytes((LUTS / p["look"]).read_bytes())
-    return LK.assar_lut(conv, p, pasta, size=tamanho)
+    with _LUT:   # dois clipes com os mesmos ajustes ao mesmo tempo gravariam o mesmo arquivo
+        pasta.mkdir(parents=True, exist_ok=True)
+        p = LK.completar(params)
+        if p.get("look") and not (pasta / p["look"]).exists() and (LUTS / p["look"]).exists():
+            (pasta / p["look"]).write_bytes((LUTS / p["look"]).read_bytes())
+        return LK.assar_lut(conv, p, pasta, size=tamanho)
 
 
 def corgpu():

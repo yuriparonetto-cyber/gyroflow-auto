@@ -1,4 +1,5 @@
-"""Fila de trabalho: um clipe por vez, lendo os ajustes DO CLIPE na hora de estabilizar."""
+"""Fila de trabalho: lê os ajustes DO CLIPE na hora de estabilizar.
+Exportação padrão: um clipe por vez. Exportação rápida: dois ao mesmo tempo (medido: três já rende menos)."""
 import shutil
 import threading
 import time
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from . import cor as COR
 from . import gyro as G
+from . import hsp as HSP
 from . import plataforma as P
 from .base import CACHE, eventos, log
 from .estado import assinatura
@@ -24,10 +26,11 @@ class Fila:
         self.estado = estado
         self.ordem = []                 # ids na ordem em que vão rodar
         self.cancelar_ids = set()
-        self.atual = None
+        self.atuais = []                # ids rodando agora (um; dois na exportação rápida)
         self._pausada = threading.Event()
         self._acorda = threading.Event()
         self._lock = threading.Lock()
+        self._entrega = threading.Lock()
         self._render = renderizar or G.renderizar   # trocável nos testes
         self._fez = 0
         self._erros = 0
@@ -41,7 +44,7 @@ class Fila:
     def enfileirar(self, cid):
         with self._lock:
             self.cancelar_ids.discard(cid)
-            if cid not in self.ordem and cid != self.atual:
+            if cid not in self.ordem and cid not in self.atuais:
                 self.ordem.append(cid)
         self.estado.mudar(cid, estado="na_fila", erro=None)
         self._avisar()
@@ -50,7 +53,7 @@ class Fila:
     def cancelar(self, cid=None):
         """Cancela um clipe (ou todos, sem id). O que estava rodando para na hora."""
         with self._lock:
-            alvos = [cid] if cid else list(self.ordem) + ([self.atual] if self.atual else [])
+            alvos = [cid] if cid else list(self.ordem) + list(self.atuais)
             for a in alvos:
                 self.cancelar_ids.add(a)
                 if a in self.ordem:
@@ -74,9 +77,13 @@ class Fila:
     def pausada(self):
         return self._pausada.is_set()
 
+    @property
+    def atual(self):
+        return self.atuais[0] if self.atuais else None
+
     def foto(self):
         with self._lock:
-            return {"ordem": list(self.ordem), "atual": self.atual, "pausada": self.pausada}
+            return {"ordem": list(self.ordem), "atual": self.atual, "atuais": list(self.atuais), "pausada": self.pausada}
 
     def _avisar(self):
         eventos.emitir("fila", self.foto())
@@ -88,28 +95,53 @@ class Fila:
             self._acorda.clear()
             if self.pausada:
                 continue
-            with self._lock:
-                cid = self.ordem.pop(0) if self.ordem else None
-                self.atual = cid
-            if not cid:
-                continue
-            self._avisar()
-            try:
-                self._processar(cid)
-            finally:
+            while True:
                 with self._lock:
-                    self.atual = None
-                    vazia = not self.ordem
+                    cid = self._proximo()
+                    if cid:
+                        self.ordem.remove(cid)
+                        self.atuais.append(cid)
+                if not cid:
+                    break
                 self._avisar()
-                if vazia:
-                    self._terminou()
+                threading.Thread(target=self._trabalhar, args=(cid,), daemon=True, name=f"clipe-{cid[:6]}").start()
+
+    def _vagas(self):
+        """Quantos clipes rodam juntos: 1 na exportação padrão, 2 na rápida."""
+        return 2 if self.estado.prefs.get("velocidade") == "rapida" else 1
+
+    def _e_hsp(self, cid):
+        c = self.estado.clipe(cid)
+        return bool(c) and c["ajustes"]["estab"].get("motor") == "hsp"
+
+    def _proximo(self):
+        """(com a trava) O próximo da fila, se há vaga. Clipe do GoPro Player roda sozinho: ele é comandado
+        pela tela, e outro vídeo pesado ao mesmo tempo atrapalha esse comando."""
+        if not self.ordem or len(self.atuais) >= self._vagas():
+            return None
+        cid = self.ordem[0]
+        if self.atuais and (self._e_hsp(cid) or any(self._e_hsp(a) for a in self.atuais)):
+            return None
+        return cid
+
+    def _trabalhar(self, cid):
+        try:
+            self._processar(cid)
+        finally:
+            with self._lock:
+                if cid in self.atuais:
+                    self.atuais.remove(cid)
+                acabou = not self.ordem and not self.atuais
+            self._avisar()
+            if acabou:
+                self._terminou()
             self._acorda.set()
 
     def _terminou(self):
         if self._erros:
-            P.notify("Gyroflow Auto", f"Terminou com {self._erros} erro(s). Veja o clipe marcado em vermelho.", "Basso")
+            P.notify(P.NOME_APP, f"Terminou com {self._erros} erro(s). Veja o clipe marcado em vermelho.", "Basso")
         elif self._fez:
-            P.notify("Gyroflow Auto", f"Pronto: {self._fez} vídeo(s) estabilizado(s).", "Glass")
+            P.notify(P.NOME_APP, f"Pronto: {self._fez} vídeo(s) estabilizado(s).", "Glass")
         self._fez = self._erros = 0
 
     # ------------------------------------------------------------ um clipe
@@ -135,7 +167,9 @@ class Fila:
                 raise RuntimeError(f"não achei {', '.join(falta)} (o cartão ou o HD está conectado?)")
             prefs = self.estado.prefs
             exe = G.gyroflow(prefs.get("gyroflow"))
-            if not exe or not Path(exe).exists():
+            tem_gyro = bool(exe and Path(exe).exists())
+            quer_hsp = c["ajustes"]["estab"].get("motor") == "hsp"
+            if not tem_gyro and not quer_hsp:
                 raise RuntimeError("o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app")
             # 1. juntar partes
             if len(fontes) > 1:
@@ -149,11 +183,18 @@ class Fila:
             else:
                 fonte = fontes[0]
                 info = c["info"] or ler_info(fonte)
-            src, _ = G.no_alcance(fonte, trabalho)
             if cancelado():
                 raise G.Cancelado()
             # 2. ajustes lidos AGORA (o que estiver na tela vale)
             aj = self.estado.clipe(cid)["ajustes"]
+            usar_hsp = aj["estab"].get("motor") == "hsp"
+            if usar_hsp and (c["camera"] != "GoPro" or not P.IS_MAC):
+                log(f"{c['nome']}: o HyperSmooth Pro só vale para GoPro no Mac; este vai pelo Gyroflow.", "aviso")
+                usar_hsp = False
+            if not usar_hsp and not tem_gyro:
+                raise RuntimeError("o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app")
+            # o Gyroflow só lê dentro da pasta dele; o GoPro Player abre o original onde ele estiver
+            src = None if usar_hsp else G.no_alcance(fonte, trabalho)[0]
             corte = aj["corte"]
             trecho = None
             if corte.get("in_ms") is not None and corte.get("out_ms") is not None:
@@ -165,7 +206,10 @@ class Fila:
                     self.estado.mudar(cid, persistir=False, estado="analisando")
                     self.estado.progresso(cid, "analisando", 0)
                     try:
-                        auto = G.achar_voo(G.giro(exe, src, estabilizado=False, acelerometro=True)) or dict(G.SEM_VOO)
+                        if not tem_gyro:
+                            raise RuntimeError("sem o Gyroflow instalado")
+                        para_ler = src or G.no_alcance(fonte, trabalho)[0]
+                        auto = G.achar_voo(G.giro(exe, para_ler, estabilizado=False, acelerometro=True)) or dict(G.SEM_VOO)
                     except Exception as e:
                         log(f"{c['nome']}: não consegui ler o giro para o corte automático ({e}).", "aviso")
                         auto = {}
@@ -174,35 +218,52 @@ class Fila:
                     trecho = (auto["in_ms"], auto["out_ms"])
                     log(f"{c['nome']}: corte automático {tempo_txt(auto['in_ms'])} → {tempo_txt(auto['out_ms'])} "
                         f"(da decolagem ao pouso).")
-            # 3. Gyroflow
             nome = fontes[0].stem + prefs["sufixo"] + ".mp4"
-            p, params = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
             self.estado.mudar(cid, persistir=False, estado="estabilizando")
             self.estado.progresso(cid, "estabilizando", 0)
             t0 = time.time()
-            for tentativa in (1, 2):
-                try:
-                    self._render(exe, src, p, params, info["duracao"],
-                                 progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
-                                 pausado=pausado, cancelado=cancelado, gpu=prefs.get("gpu"))
-                    break
-                except G.Travou:
-                    if tentativa == 2:
-                        raise
-                    # típico depois de bloquear o Mac ou ele dormir: encerra e começa este vídeo de novo
-                    log(f"{c['nome']}: o Gyroflow travou (o Mac pode ter dormido). Começando este vídeo de novo.",
-                        "aviso")
-                    for f in trabalho.glob(fontes[0].stem + "*.tmp"):
-                        f.unlink(missing_ok=True)
-                    self.estado.progresso(cid, "estabilizando", 0)
+            # 3a. HyperSmooth Pro (GoPro Player): o corte é feito antes, sem recodificar
+            if usar_hsp:
+                entrada, dur = fonte, info["duracao"]
+                if trecho:
+                    entrada = trabalho / f"{fontes[0].stem}_{cid[:6]}.MP4"
+                    ini, fim = HSP.cortar(fonte, entrada, trecho[0], trecho[1])
+                    dur = (fim - ini) / 1000
+                    if abs(ini - trecho[0]) > 40:
+                        log(f"{c['nome']}: o corte começa em {ini / 1000:.1f} s (o ponto de corte sem recodificar "
+                            f"mais perto antes de {trecho[0] / 1000:.1f} s).")
+                if cancelado():
+                    raise G.Cancelado()
+                HSP.estabilizar(entrada, trabalho / nome, aj["estab"], info, dur,
+                                progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
+                                cancelado=cancelado)
+            # 3b. Gyroflow
+            else:
+                p, params = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
+                for tentativa in (1, 2):
+                    try:
+                        self._render(exe, src, p, params, info["duracao"],
+                                     progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
+                                     pausado=pausado, cancelado=cancelado, gpu=prefs.get("gpu"))
+                        break
+                    except G.Travou:
+                        if tentativa == 2:
+                            raise
+                        # típico depois de bloquear o Mac ou ele dormir: encerra e começa este vídeo de novo
+                        log(f"{c['nome']}: o Gyroflow travou (o Mac pode ter dormido). Começando este vídeo de novo.",
+                            "aviso")
+                        for f in trabalho.glob(fontes[0].stem + "*.tmp"):
+                            f.unlink(missing_ok=True)
+                        self.estado.progresso(cid, "estabilizando", 0)
             out = trabalho / nome
             if not out.exists() or out.stat().st_size < 1000:
-                raise RuntimeError("o Gyroflow terminou sem gerar o vídeo")
+                raise RuntimeError(("o GoPro Player" if usar_hsp else "o Gyroflow") + " terminou sem gerar o vídeo")
             st = fontes[0].stat()
             devolver_metadados(out, c["info"] or {}, fontes[0].name,
                                (getattr(st, "st_birthtime", st.st_mtime), st.st_mtime), prefs["codec"])
             log(f"{c['nome']}: estabilizado em {time.time() - t0:.0f} s "
-                f"({aj['estab']['proporcao']}, uniformidade {aj['estab']['uniformidade']}).")
+                f"({'HyperSmooth Pro' if usar_hsp else aj['estab']['proporcao']}, "
+                f"uniformidade {aj['estab']['uniformidade']}).")
             # 4. cor (um arquivo só)
             if aj["cor"].get("ativa"):
                 self.estado.mudar(cid, persistir=False, estado="aplicando_cor")
@@ -217,19 +278,24 @@ class Fila:
             proj = self.estado.projeto(c["projeto"])
             pasta = Path(proj["pasta"]) if proj else Path(prefs["pasta_destino"])
             pasta.mkdir(parents=True, exist_ok=True)
-            final = pasta / out.name
-            if final.exists() and str(final) != c.get("saida"):
-                final = pasta / f"{out.stem}_{datetime.now():%H%M%S}.mp4"
-            shutil.move(str(out), str(final))
+            with self._entrega:   # dois clipes terminando juntos não podem escolher o mesmo nome
+                final = pasta / out.name
+                n = 1
+                while final.exists() and str(final) != c.get("saida"):
+                    final = pasta / f"{out.stem}_{datetime.now():%H%M%S}{'' if n == 1 else f'_{n}'}.mp4"
+                    n += 1
+                shutil.move(str(out), str(final))
             self.estado.mudar(cid, estado="pronto", saida=str(final), assinatura_saida=assinatura(aj), erro=None,
                               feito=time.time())
-            self._fez += 1
+            with self._lock:
+                self._fez += 1
             log(f"{c['nome']}: pronto → {final.name}")
         except (G.Cancelado, InterruptedError):
             self.estado.mudar(cid, estado="cancelado")
             log(f"{c['nome']}: cancelado.")
         except Exception as e:
-            self._erros += 1
+            with self._lock:
+                self._erros += 1
             self.estado.mudar(cid, estado="erro", erro=str(e))
             log(f"{c['nome']}: erro — {e}", "erro")
             log(traceback.format_exc(), "detalhe")

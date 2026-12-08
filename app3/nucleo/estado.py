@@ -20,6 +20,7 @@ PADRAO_ESTAB = {
     "correcao_lente": 100,     # 0..100 (0 = mantém o olho de peixe)
     "horizonte": False,        # nivelar horizonte
     "proporcao": "original",   # original | 16:9 | 4:3 | 9:16 | 1:1 | 4:5
+    "motor": "gyroflow",       # gyroflow | hsp (HyperSmooth Pro pelo GoPro Player; só GoPro, só Mac)
 }
 PADRAO_COR = dict(LK.PADRAO, ativa=False)
 PADRAO_CORTE = {"auto": True, "in_ms": None, "out_ms": None}   # in/out à mão vencem o automático
@@ -28,6 +29,7 @@ PADRAO_AJUSTES = {"estab": PADRAO_ESTAB, "cor": PADRAO_COR, "corte": PADRAO_CORT
 PREFS_PADRAO = {
     "pasta_destino": str(P.saida_dir()),
     "gyroflow": "",
+    "velocidade": "padrao",      # padrao: um vídeo por vez | rapida: dois ao mesmo tempo (usa tudo da placa de vídeo)
     "modo": "automatico",        # automatico: cartão e arrastar já estabilizam | manual: entram e esperam você exportar
     "auto_iniciar": True,        # cartão plugado: começa sozinho depois de alguns segundos
     "segundos_auto": 6,
@@ -66,7 +68,10 @@ def assinatura(ajustes):
     """O que muda o arquivo final. Se mudar depois de pronto, o clipe fica 'desatualizado'."""
     a = completar_ajustes(ajustes)
     cor = a["cor"] if a["cor"].get("ativa") else {"ativa": False}
-    chave = json.dumps({"estab": a["estab"], "cor": cor, "corte": a["corte"]}, sort_keys=True)
+    estab = dict(a["estab"])
+    if estab.get("motor") == "gyroflow":   # o padrão não entra na conta: vídeos prontos de antes continuam "prontos"
+        estab.pop("motor")
+    chave = json.dumps({"estab": estab, "cor": cor, "corte": a["corte"]}, sort_keys=True)
     return hashlib.md5(chave.encode()).hexdigest()[:12]
 
 

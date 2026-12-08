@@ -79,7 +79,7 @@
         {#key c.id}<Visor clipe={c} bind:this={visor} />{/key}
       </div>
       <div class="lado">
-        <Controles ajustes={c.ajustes} {ajustar} {visor} corteAuto={c.corte_auto} />
+        <Controles ajustes={c.ajustes} {ajustar} {visor} corteAuto={c.corte_auto} camera={c.camera} />
       </div>
     </div>
 

@@ -173,6 +173,120 @@ class TesteEstadoEFila(unittest.TestCase):
         self.assertNotEqual(assinatura(c["ajustes"]), assinatura({}))
 
 
+class RenderConta(RenderFalso):
+    """Como o RenderFalso, contando quantos rodam ao mesmo tempo."""
+
+    def __init__(self, segundos=0.6):
+        super().__init__(segundos)
+        self.agora = self.pico = 0
+        self._t = threading.Lock()
+
+    def __call__(self, *a, **k):
+        with self._t:
+            self.agora += 1
+            self.pico = max(self.pico, self.agora)
+        try:
+            return super().__call__(*a, **k)
+        finally:
+            with self._t:
+                self.agora -= 1
+
+
+class TesteExportacaoRapida(unittest.TestCase):
+    """Padrão: um clipe por vez. Rápida: dois ao mesmo tempo (e o GoPro Player sempre sozinho)."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(dir=TMP))
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.prefs["pasta_destino"] = str(self.base / "saida")
+        self.proj = self.estado.criar_projeto("Teste rápida")
+        self.video = video_teste(self.base / "GX010003.MP4", seg=1)
+
+    def clipes(self, n, mesmo_nome=False, **estab):
+        ids = []
+        for i in range(n):
+            v = self.video
+            if not mesmo_nome:
+                self.n = getattr(self, "n", 0) + 1
+                v = self.base / f"GX02{self.n:04d}.MP4"
+                shutil.copy(self.video, v)
+            c = self.estado.adicionar_clipe(self.proj["id"], "GoPro", [v], ler_info(v))
+            self.estado.mudar(c["id"], brutos=[str(v)])
+            self.estado.ajustar_clipe(c["id"], {"corte": {"auto": False}, "estab": estab})
+            ids.append(c["id"])
+        return ids
+
+    def rodar(self, fila, ids):
+        fila.pausar(True)
+        for i in ids:
+            fila.enfileirar(i)
+        fila.pausar(False)
+        self.assertTrue(esperar(lambda: all(self.estado.clipe(i)["estado"] == "pronto" for i in ids)),
+                        [self.estado.clipe(i)["estado"] for i in ids])
+
+    def test_padrao_roda_um_por_vez(self):
+        render = RenderConta()
+        self.rodar(Fila(self.estado, renderizar=render), self.clipes(3))
+        self.assertEqual(render.pico, 1)
+
+    def test_rapida_roda_dois_por_vez(self):
+        self.estado.ajustar_prefs({"velocidade": "rapida"})
+        render = RenderConta()
+        fila = Fila(self.estado, renderizar=render)
+        ids = self.clipes(4)
+        self.rodar(fila, ids)
+        self.assertEqual(render.pico, 2)
+        saidas = [self.estado.clipe(i)["saida"] for i in ids]
+        self.assertEqual(len(set(saidas)), 4)
+        self.assertTrue(all(Path(x).exists() for x in saidas))
+        self.assertTrue(esperar(lambda: fila.foto()["atuais"] == [] and fila.foto()["atual"] is None))
+
+    def test_rapida_com_nomes_iguais_nao_perde_video(self):
+        self.estado.ajustar_prefs({"velocidade": "rapida"})
+        ids = self.clipes(4, mesmo_nome=True)
+        self.rodar(Fila(self.estado, renderizar=RenderConta(0.3)), ids)
+        saidas = [self.estado.clipe(i)["saida"] for i in ids]
+        self.assertEqual(len(set(saidas)), 4, saidas)
+        self.assertTrue(all(Path(x).exists() for x in saidas))
+
+    def test_rapida_cancelar_tudo_para_os_dois(self):
+        self.estado.ajustar_prefs({"velocidade": "rapida"})
+        fila = Fila(self.estado, renderizar=RenderConta(5))
+        ids = self.clipes(3)
+        for i in ids:
+            fila.enfileirar(i)
+        self.assertTrue(esperar(lambda: len(fila.foto()["atuais"]) == 2))
+        fila.cancelar()
+        self.assertTrue(esperar(lambda: all(self.estado.clipe(i)["estado"] == "cancelado" for i in ids)),
+                        [self.estado.clipe(i)["estado"] for i in ids])
+        self.assertTrue(esperar(lambda: fila.foto()["atuais"] == []))
+
+    def test_rapida_gopro_player_roda_sozinho(self):
+        from nucleo import hsp as HSP
+        antes = (HSP.estabilizar, P.IS_MAC)
+        P.IS_MAC = True
+        conta = {"agora": 0, "junto": 0}
+        render = RenderConta(0.5)
+
+        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None):
+            conta["agora"] += 1
+            conta["junto"] = max(conta["junto"], conta["agora"] + render.agora)
+            time.sleep(0.5)
+            conta["junto"] = max(conta["junto"], conta["agora"] + render.agora)
+            shutil.copy(src, saida)
+            conta["agora"] -= 1
+            return saida
+        HSP.estabilizar = estabilizar
+        try:
+            self.estado.ajustar_prefs({"velocidade": "rapida"})
+            ids = self.clipes(2) + self.clipes(2, motor="hsp")
+            ids = [ids[0], ids[2], ids[1], ids[3]]      # Gyroflow, Player, Gyroflow, Player
+            self.rodar(Fila(self.estado, renderizar=render), ids)
+            self.assertEqual(conta["junto"], 1)          # nada rodou junto com o Player
+        finally:
+            HSP.estabilizar, P.IS_MAC = antes
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -373,3 +487,107 @@ class TestTravou(unittest.TestCase):
             self.assertLess(time.monotonic() - t, 10)
         finally:
             G.SEM_RESPOSTA_S = antes
+
+
+class TesteHyperSmoothPro(unittest.TestCase):
+    """O motor HyperSmooth Pro (GoPro Player). Aqui o Player é simulado: o que se confere é o caminho do app."""
+
+    def setUp(self):
+        from nucleo import hsp as HSP
+        self.HSP = HSP
+        self.base = Path(tempfile.mkdtemp(dir=TMP))
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.prefs["pasta_destino"] = str(self.base / "saida")
+        self.proj = self.estado.criar_projeto("Teste HSP")
+        self.video = video_teste(self.base / "GX010002.MP4")
+        self.chamadas = []
+        self._antes = (HSP.cortar, HSP.estabilizar, P.IS_MAC)
+        P.IS_MAC = True
+
+        def cortar(src, destino, in_ms, out_ms):
+            self.chamadas.append(("cortar", Path(src).name, in_ms, out_ms))
+            shutil.copy(src, destino)
+            return 0, out_ms
+
+        def estabilizar(src, saida, estab, info, dur, progresso=None, cancelado=None):
+            self.chamadas.append(("estabilizar", Path(src).name, dict(estab), round(dur, 2)))
+            shutil.copy(src, saida)
+            return saida
+        HSP.cortar, HSP.estabilizar = cortar, estabilizar
+
+    def tearDown(self):
+        self.HSP.cortar, self.HSP.estabilizar, P.IS_MAC = self._antes
+
+    def clipe(self, camera, ajustes):
+        c = self.estado.adicionar_clipe(self.proj["id"], camera, [self.video], ler_info(self.video))
+        self.estado.mudar(c["id"], brutos=[str(self.video)])
+        self.estado.ajustar_clipe(c["id"], ajustes)
+        return c["id"]
+
+    def test_gopro_com_corte_vai_cortado_para_o_player(self):
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        cid = self.clipe("GoPro", {"estab": {"motor": "hsp", "uniformidade": 1},
+                                   "corte": {"auto": False, "in_ms": 300, "out_ms": 1500}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        self.assertEqual(render.presets, [])                        # o Gyroflow não entrou
+        self.assertEqual(self.chamadas[0], ("cortar", "GX010002.MP4", 300, 1500))
+        nome, entrada, estab, dur = self.chamadas[1]
+        self.assertEqual(nome, "estabilizar")
+        self.assertNotEqual(entrada, "GX010002.MP4")                 # o Player recebe o pedaço, nunca o clipe todo
+        self.assertEqual((estab["uniformidade"], dur), (1, 1.5))
+        self.assertTrue(Path(self.estado.clipe(cid)["saida"]).exists())
+
+    def test_gopro_sem_corte_vai_o_original(self):
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        cid = self.clipe("GoPro", {"estab": {"motor": "hsp"}, "corte": {"auto": False}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        self.assertEqual([c[:2] for c in self.chamadas], [("estabilizar", "GX010002.MP4")])
+
+    def test_outra_camera_segue_pelo_gyroflow(self):
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        cid = self.clipe("DJI", {"estab": {"motor": "hsp"}, "corte": {"auto": False}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(len(render.presets), 1)
+
+    def test_motor_padrao_nao_muda_a_assinatura(self):
+        sem = {"estab": {k: v for k, v in self.estado.padrao["estab"].items() if k != "motor"}}
+        self.assertEqual(assinatura(dict(sem, estab=dict(sem["estab"], motor="gyroflow"))),
+                         "%s" % __import__("hashlib").md5(json.dumps(
+                             {"estab": sem["estab"], "cor": {"ativa": False},
+                              "corte": {"auto": True, "in_ms": None, "out_ms": None}}, sort_keys=True).encode()
+                         ).hexdigest()[:12])
+        self.assertNotEqual(assinatura({"estab": {"motor": "hsp"}}), assinatura({"estab": {"motor": "gyroflow"}}))
+
+    def test_enxerto_leva_os_dados_da_camera(self):
+        from nucleo.hsp import _caixas, enxertar_udta
+        import struct
+        original = video_teste(self.base / "orig.mp4", 1)
+        corte = video_teste(self.base / "corte.mp4", 1)
+        marca = b"GPMFDVNM-camera-de-teste"
+        with open(original, "r+b") as f:      # põe uma 'udta' de GoPro no original
+            pos, tam, tipo, h = list(_caixas(f, 0, original.stat().st_size))[-1]
+            self.assertEqual(tipo, b"moov")
+            f.seek(pos + h)
+            partes = [f.read(tam - h)]
+            f.seek(pos)
+            f.truncate()
+            udta = struct.pack(">I4s", 8 + len(marca), b"udta") + marca
+            corpo = b"".join(partes) + udta
+            f.write(struct.pack(">I4s", 8 + len(corpo), b"moov") + corpo)
+        enxertar_udta(original, corte)
+        self.assertIn(marca, corte.read_bytes())
+        self.assertEqual(corte.read_bytes().count(b"udta"), 1)       # a do ffmpeg saiu, ficou só a da câmera
+        self.assertGreater(ler_info(corte)["duracao"], 0.9)           # e o vídeo continua abrindo
+
+    def test_proporcao_do_app_no_nome_do_player(self):
+        f = self.HSP.proporcao_player
+        self.assertEqual(f("original", 5312, 4648), "8:7")
+        self.assertEqual(f("original", 3840, 2160), "16:9")
+        self.assertEqual(f("9:16", 5312, 4648), "9:16")
+        self.assertEqual(f("original", 1000, 300), "Padrão")

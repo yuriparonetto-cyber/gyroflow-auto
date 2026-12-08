@@ -6,6 +6,7 @@ import os, re, shutil, subprocess, sys, json, time
 from pathlib import Path
 
 IS_WIN = sys.platform.startswith("win")
+NOME_APP = "FlowFPV"   # o nome que a pessoa vê (pastas de dados e de saída guardam o nome antigo de propósito)
 IS_MAC = sys.platform == "darwin"
 HOME = Path.home()
 
@@ -317,7 +318,7 @@ def _esc_as(s):
 def notify(title, msg, sound=None):
     try:
         if IS_MAC:
-            s = f'display notification "{_esc_as(msg)}" with title "Gyroflow Auto" subtitle "{_esc_as(title)}"'
+            s = f'display notification "{_esc_as(msg)}" with title "{NOME_APP}" subtitle "{_esc_as(title)}"'
             if sound:
                 s += f' sound name "{sound}"'
             subprocess.run(["osascript", "-e", s], capture_output=True, timeout=10)
@@ -326,7 +327,7 @@ def notify(title, msg, sound=None):
             m = (msg or "").replace("'", "''")
             ps = ("Add-Type -AssemblyName System.Windows.Forms;Add-Type -AssemblyName System.Drawing;"
                   "$n=New-Object System.Windows.Forms.NotifyIcon;$n.Icon=[System.Drawing.SystemIcons]::Information;"
-                  f"$n.Visible=$true;$n.ShowBalloonTip(6000,'Gyroflow Auto — {t}','{m}','Info');Start-Sleep 7;$n.Dispose()")
+                  f"$n.Visible=$true;$n.ShowBalloonTip(6000,'{NOME_APP} — {t}','{m}','Info');Start-Sleep 7;$n.Dispose()")
             subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
     except Exception:
         pass
@@ -337,7 +338,7 @@ def ask_event_name(default, card_desc):
     if IS_MAC:
         script = (
             f'display dialog "Cartão detectado: {_esc_as(card_desc)}\\n\\nEVENTO NOVO — nome da pasta na Área de Trabalho:\\n'
-            f'(se não responder em 90 s, usa o nome abaixo)" default answer "{_esc_as(default)}" with title "Gyroflow Auto" '
+            f'(se não responder em 90 s, usa o nome abaixo)" default answer "{_esc_as(default)}" with title "{NOME_APP}" '
             f'buttons {{"Ignorar este cartão", "Estabilizar"}} default button "Estabilizar" giving up after 90'
         )
         r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)

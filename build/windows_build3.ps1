@@ -1,4 +1,4 @@
-# Gyroflow Auto 3 para Windows: monta a pasta do app (Python + pywebview + interface + ffmpeg + mp4_merge),
+# FlowFPV (antigo Gyroflow Auto 3) para Windows: monta a pasta do app (Python + pywebview + interface + ffmpeg + mp4_merge),
 # testa o núcleo e a janela, e compila o instalador .exe. Roda no GitHub Actions (windows-latest).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -108,7 +108,7 @@ $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 $bmp.Save((Join-Path $Prova 'janela.png'), [System.Drawing.Imaging.ImageFormat]::Png)
 Get-Process | Where-Object { $_.MainWindowTitle } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize | Out-String | Set-Content (Join-Path $Prova 'janelas.txt')
 Get-Content (Join-Path $Prova 'janelas.txt')
-if (-not (Get-Process | Where-Object { $_.MainWindowTitle -eq 'Gyroflow Auto' })) { throw 'a janela "Gyroflow Auto" não apareceu' }
+if (-not (Get-Process | Where-Object { $_.MainWindowTitle -eq 'FlowFPV' })) { throw 'a janela "FlowFPV" não apareceu' }
 Copy-Item (Join-Path $env:GFA3_DADOS 'historico.log') $Prova -ErrorAction SilentlyContinue
 Stop-Process -Id $jan.Id -Force
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gfa3_stage*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -127,8 +127,8 @@ Write-Host "teste: instalar em silêncio"
 $exe = Get-ChildItem (Join-Path $Root 'dist') -Filter '*.exe' | Select-Object -First 1
 $p = Start-Process $exe.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "instalador saiu com $($p.ExitCode)" }
-$inst = Join-Path $env:LOCALAPPDATA 'Programs\Gyroflow Auto'
+$inst = Join-Path $env:LOCALAPPDATA 'Programs\FlowFPV'
 if (-not (Test-Path (Join-Path $inst 'GyroflowAuto.pyw'))) { throw 'instalou no lugar errado' }
-if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Gyroflow Auto.lnk'))) { throw 'sem atalho no Menu Iniciar' }
+if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'FlowFPV.lnk'))) { throw 'sem atalho no Menu Iniciar' }
 Write-Host "instalado em $inst"
 Get-ChildItem (Join-Path $Root 'dist')

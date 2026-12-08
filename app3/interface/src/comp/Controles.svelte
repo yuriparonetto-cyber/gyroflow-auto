@@ -4,8 +4,14 @@
   import Deslizante from './Deslizante.svelte'
   import Toggle from './Toggle.svelte'
   import Botao from './Botao.svelte'
-  import { tempo } from '../lib/estado.svelte.js'
-  let { ajustes = {}, ajustar, visor = null, corteAuto = null, modo = 'clipe' } = $props()
+  import { app, tempo } from '../lib/estado.svelte.js'
+  import { get, post } from '../lib/api.js'
+  let { ajustes = {}, ajustar, visor = null, corteAuto = null, modo = 'clipe', camera = '' } = $props()
+  // HyperSmooth Pro: só no Mac e só para GoPro (nos ajustes padrão vale para os próximos clipes de GoPro)
+  const podeHsp = $derived(app.hsp?.suporta && (modo === 'padrao' || camera === 'GoPro'))
+  const hsp = $derived(podeHsp && ajustes?.estab?.motor === 'hsp')
+  const conferirHsp = async () => { try { app.hsp = await get('hsp') } catch { /* fica como está */ } }
+  $effect(() => { if (hsp) conferirHsp() })
   const e = $derived(ajustes?.estab || {})
   let aba = $state('estab')
   // Cor: controles com a matemática de cena do núcleo (exposição e balanço antes do LUT da câmera)
@@ -52,6 +58,31 @@
       {#key aba}
         <div class="conteudo" in:fly={{ y: 8, duration: 220 }}>
           {#if aba === 'estab'}
+            {#if podeHsp}
+              <div class="bloco">
+                <span class="rot">Motor</span>
+                <div class="seg">
+                  {#each [['gyroflow', 'Gyroflow'], ['hsp', 'HyperSmooth Pro']] as [v, t]}
+                    <button class:on={(e.motor || 'gyroflow') === v} onclick={() => ajustar('estab', { motor: v }, `Motor ${t}`)}>{t}</button>
+                  {/each}
+                </div>
+                {#if hsp}
+                  <div class="nota">
+                    {#if !app.hsp.instalado}
+                      <b>GoPro Player não encontrado.</b> O HyperSmooth Pro roda dentro dele: instale pela App Store e compre o HyperSmooth Pro lá.
+                    {:else if !app.hsp.permissao}
+                      <b>Falta uma permissão do macOS.</b> Libere o FlowFPV em Privacidade e Segurança &gt; Acessibilidade. É assim que ele comanda o GoPro Player.
+                      <div class="nota-b">
+                        <Botao tipo="sutil" onclick={() => post('hsp/permissao')}>Abrir Ajustes</Botao>
+                        <Botao tipo="fantasma" onclick={conferirHsp}>Já liberei</Botao>
+                      </div>
+                    {:else}
+                      Estabiliza pelo GoPro Player do seu Mac. Ele aparece na frente por alguns segundos em cada vídeo e depois exporta em segundo plano. A prévia ao lado continua mostrando o Gyroflow.{modo === 'padrao' ? ' Vídeos que não são de GoPro seguem pelo Gyroflow.' : ''}
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/if}
             <div class="bloco">
               <span class="rot">Proporção</span>
               <div class="seg">
@@ -111,6 +142,9 @@
   .conteudo { display: flex; flex-direction: column; gap: 18px; padding-top: 8px; }
   .bloco { display: flex; flex-direction: column; gap: 8px; }
   .rot { font-size: 13px; }
+  .nota { font-size: 12.5px; line-height: 1.45; color: var(--muted); background: var(--surf); border: 1px solid var(--linha); border-radius: 10px; padding: 10px 12px; }
+  .nota b { color: var(--texto); }
+  .nota-b { display: flex; gap: 8px; margin-top: 10px; }
   .seg { display: flex; flex-wrap: wrap; gap: 6px; }
   .seg button { border: 1px solid var(--linha); background: var(--surf); color: var(--muted); height: 32px; padding: 0 12px; border-radius: 10px; font-weight: 650;
     transition: all var(--medio) var(--suave); }

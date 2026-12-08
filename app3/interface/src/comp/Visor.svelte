@@ -6,6 +6,7 @@
   import { Previa } from '../lib/gl.js'
   import { tempo, toast } from '../lib/estado.svelte.js'
   import Icone from './Icone.svelte'
+  import Helice from './Helice.svelte'
   let { clipe } = $props()
 
   let canvas = $state(), video = $state()
@@ -281,10 +282,12 @@
     <video bind:this={video} src={arquivo(clipe.proxy)} muted playsinline preload="auto"
       onloadeddata={() => { video.currentTime = pos / 1000; desenhar() }} onseeked={() => desenhar()}></video>
   {/if}
-  {#if !clipe.proxy}
-    <div class="aviso"><div class="spin"></div><span>Preparando o vídeo leve para a prévia…</span></div>
+  {#if erro}
+    <!-- o erro fica sozinho no meio: sem o aviso de carregando por cima -->
+  {:else if !clipe.proxy}
+    <div class="aviso"><Helice tam={34} /><span>Preparando o vídeo leve para a prévia…</span></div>
   {:else if carregando || preparando}
-    <div class="aviso canto"><div class="spin p"></div><span>{preparando ? 'Gyroflow preparando…' : 'Lendo o giro…'}</span></div>
+    <div class="aviso canto"><Helice tam={18} /><span>{preparando ? 'Gyroflow preparando…' : 'Lendo o giro…'}</span></div>
   {/if}
   {#if erro}<div class="aviso erro">{erro}</div>{/if}
   <div class="selo">{antes ? 'Original' : tocando ? 'Gyroflow ao vivo' : 'Prévia estabilizada'}{corAtiva ? ' · com cor' : ''}</div>
@@ -320,7 +323,7 @@
   video { display: none; }
   .aviso { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }
   .aviso.canto { inset: auto 12px 12px auto; flex-direction: row; background: rgba(0, 0, 0, .65); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 99px; font-size: 12px; }
-  .aviso.erro { color: var(--erro); }
+  .aviso.erro { color: var(--erro); padding: 0 24px; text-align: center; }
   .spin { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--surf3); border-top-color: var(--ciano); animation: gira .8s linear infinite; }
   .spin.p { width: 14px; height: 14px; border-width: 2px; }
   @keyframes gira { to { transform: rotate(360deg); } }

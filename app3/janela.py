@@ -13,7 +13,7 @@ TEXTOS = {
     "global.quit": "Sair",
     "global.cancel": "Continuar estabilizando",
     "global.quitConfirmation": "Ainda há vídeos sendo estabilizados. Se sair agora, o que está em andamento para "
-                               "e recomeça do início quando você abrir o Gyroflow Auto de novo.",
+                               "e recomeça do início quando você abrir o FlowFPV de novo.",
     "cocoa.menu.about": "Sobre o",
     "cocoa.menu.services": "Serviços",
     "cocoa.menu.view": "Visualizar",
@@ -123,7 +123,7 @@ def _icone_windows(j):
 
 def abrir(url):
     largura, altura = _tamanho()
-    j = webview.create_window("Gyroflow Auto", url, width=largura, height=altura, min_size=(980, 640),
+    j = webview.create_window("FlowFPV", url, width=largura, height=altura, min_size=(980, 640),
                               background_color="#090c12", js_api=Api(), text_select=False, localization=TEXTOS)
     ESTADO["janela"] = j
     if sys.platform == "darwin":

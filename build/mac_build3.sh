@@ -1,11 +1,11 @@
 #!/bin/bash
-# Gera o "Gyroflow Auto.app" 3.x (Python + pywebview + interface + ffmpeg + mp4_merge + corgpu) e o .dmg.
+# Gera o "FlowFPV.app" (antes "Gyroflow Auto") 3.x (Python + pywebview + interface + ffmpeg + mp4_merge + corgpu) e o .dmg.
 # uso: build/mac_build3.sh arm64|x86_64 [pasta_de_saida] [nome_do_app]
 set -euo pipefail
 ARCH="${1:?arm64 ou x86_64}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$(mkdir -p "${2:-$HERE/dist}" && cd "${2:-$HERE/dist}" && pwd)"
-NOMEAPP="${3:-Gyroflow Auto}"
+NOMEAPP="${3:-FlowFPV}"
 SRC="$HERE/app3"
 VER="$(sed -n 's/^VERSAO = "\(.*\)"/\1/p' "$SRC/nucleo/servidor.py")"
 PBS_TAG="20261110"; PBS_PY="3.12.16"
@@ -27,6 +27,9 @@ echo "• Python $PBS_PY ($ARCH)"
 curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/$PBS_TAG/cpython-$PBS_PY+$PBS_TAG-$PBS_ARCH-install_only.tar.gz" \
   | tar -xz -C "$C/Resources"
 L="$C/Resources/python/lib/python3.12"
+# o executável principal do .app: liga o Python embutido (o macOS mostra o nome do app, não "python3.12")
+clang -arch "$ARCH" -mmacosx-version-min=12.0 -O2 -I "$C/Resources/python/include/python3.12" "$HERE/build/lancador.c" \
+  -L "$C/Resources/python/lib" -lpython3.12 -Wl,-rpath,@executable_path/../Resources/python/lib -o "$C/MacOS/FlowFPV"
 rm -rf "$L/test" "$L/idlelib" "$L/ensurepip" "$L/lib2to3" "$L/pydoc_data" "$L/turtledemo" \
        "$L/site-packages/pip"* "$C/Resources/python/include" "$C/Resources/python/share"
 echo "• pywebview"
@@ -53,18 +56,6 @@ cp "$SRC/app.py" "$SRC/janela.py" "$C/Resources/app3/"
 rsync -a --exclude __pycache__ "$SRC/nucleo" "$C/Resources/app3/"
 rsync -a "$SRC/interface/dist" "$C/Resources/app3/interface/"
 cp "$HERE/arquivos/icone.icns" "$C/Resources/AppIcon.icns"
-ln -s ../Resources/python/bin/python3.12 "$C/MacOS/python3"   # o Dock mostra o nome do app
-
-cat > "$C/MacOS/GyroflowAuto" <<'SH'
-#!/bin/bash
-M="$(cd "$(dirname "$0")" && pwd)"; R="$(cd "$M/../Resources" && pwd)"
-APP="$HOME/Library/Application Support/GyroflowAuto"
-mkdir -p "$APP/bin"
-for t in ffmpeg ffprobe mp4_merge corgpu; do [ -e "$R/bin/$t" ] && ln -sfn "$R/bin/$t" "$APP/bin/$t"; done
-mkdir -p "$HOME/Library/Logs"
-exec "$M/python3" -u "$R/app3/app.py" 2>>"$HOME/Library/Logs/GyroflowAuto3.err"
-SH
-chmod +x "$C/MacOS/GyroflowAuto"
 
 cat > "$C/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
@@ -73,13 +64,14 @@ cat > "$C/Info.plist" <<PL
   <key>CFBundleName</key><string>$NOMEAPP</string>
   <key>CFBundleDisplayName</key><string>$NOMEAPP</string>
   <key>CFBundleIdentifier</key><string>com.paroneto.gyroflowauto3</string>
-  <key>CFBundleExecutable</key><string>GyroflowAuto</string>
+  <key>CFBundleExecutable</key><string>FlowFPV</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VER</string>
   <key>CFBundleVersion</key><string>$VER</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Para comandar o GoPro Player quando você escolhe o motor HyperSmooth Pro.</string>
   <key>NSRemovableVolumesUsageDescription</key><string>Para ler os vídeos do cartão de memória.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Para salvar os vídeos estabilizados, se você escolher a Mesa.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Para salvar os vídeos estabilizados, se você escolher Documentos.</string>
@@ -96,6 +88,6 @@ if [ -n "${SO_APP:-}" ]; then   # só o .app (para instalar e testar)
 fi
 echo "• .dmg"
 D="$W/dmg"; mkdir -p "$D"; cp -R "$APPB" "$D/"; ln -s /Applications "$D/Aplicativos"
-DMG="$OUT/GyroflowAuto-$VER-Mac-$NOME.dmg"; rm -f "$DMG"
-hdiutil create -quiet -volname "Gyroflow Auto" -srcfolder "$D" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$DMG"
+DMG="$OUT/FlowFPV-$VER-Mac-$NOME.dmg"; rm -f "$DMG"
+hdiutil create -quiet -volname "$NOMEAPP" -srcfolder "$D" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$DMG"
 echo "✅ $DMG ($(du -h "$DMG" | cut -f1))"

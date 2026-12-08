@@ -21,14 +21,33 @@ from nucleo.base import DADOS, log             # noqa: E402
 
 
 def ja_aberto():
-    """Outra 3.0 já rodando? Pede para ela aparecer e devolve True."""
+    """Outra cópia já rodando? Se for de OUTRA versão e estiver parada, ela sai e esta assume: depois de
+    atualizar, a antiga costuma continuar aberta com a janela escondida (e abriria no lugar da nova).
+    Se estiver estabilizando, ninguém interrompe: ela aparece e esta desiste. Devolve True quando desiste."""
     try:
         info = json.loads((DADOS / "rodando.json").read_text(encoding="utf-8"))
         if not P.pid_alive(info["pid"]) or info["pid"] == os.getpid():
             return False
-        req = urllib.request.Request(f"http://127.0.0.1:{info['porta']}/api/janela/mostrar", data=b"{}",
-                                     headers={"X-Chave": info["chave"], "Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=3)
+        base = f"http://127.0.0.1:{info['porta']}/api/"
+        cab = {"X-Chave": info["chave"], "Content-Type": "application/json"}
+        try:
+            from nucleo.servidor import VERSAO
+            with urllib.request.urlopen(urllib.request.Request(base + "foto", headers=cab), timeout=3) as r:
+                foto = json.loads(r.read())
+            ativos = ("copiando", "na_fila", "juntando", "analisando", "estabilizando", "aplicando_cor")
+            fila = foto.get("fila") or {}
+            ocupada = bool(fila.get("atual") or fila.get("ordem")) or any(
+                c.get("estado") in ativos for c in foto.get("clipes") or [])
+            if foto.get("versao") != VERSAO and not ocupada:
+                os.kill(info["pid"], signal.SIGTERM)
+                for _ in range(60):
+                    if not P.pid_alive(info["pid"]):
+                        log(f"A versão {foto.get('versao')} que estava aberta saiu; a {VERSAO} assumiu.")
+                        return False
+                    time.sleep(0.1)
+        except Exception:
+            pass
+        urllib.request.urlopen(urllib.request.Request(base + "janela/mostrar", data=b"{}", headers=cab), timeout=3)
         return True
     except Exception:
         return False
@@ -103,7 +122,7 @@ def main():
     (DADOS / "rodando.json").write_text(json.dumps({"pid": os.getpid(), "porta": srv.porta, "chave": srv.chave}),
                                         encoding="utf-8")
     if sem_janela:
-        print(f"Gyroflow Auto 3 em {srv.url}", flush=True)
+        print(f"FlowFPV em {srv.url}", flush=True)
         try:
             while True:
                 time.sleep(3600)
