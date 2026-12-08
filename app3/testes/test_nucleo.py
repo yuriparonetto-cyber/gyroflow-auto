@@ -591,3 +591,68 @@ class TesteHyperSmoothPro(unittest.TestCase):
         self.assertEqual(f("original", 3840, 2160), "16:9")
         self.assertEqual(f("9:16", 5312, 4648), "9:16")
         self.assertEqual(f("original", 1000, 300), "Padrão")
+
+
+@unittest.skipUnless(P.IS_MAC, "só no Mac")
+class TesteAppsAntigos(unittest.TestCase):
+    """O app virou FlowFPV: a cópia com o nome antigo sai da pasta Aplicativos, e só ela."""
+    def setUp(self):
+        from nucleo import antigos
+        self.A = antigos
+        self.raiz = Path(tempfile.mkdtemp(prefix="gfa3_apps_", dir=TMP))
+        self.apps = self.raiz / "Applications"
+        self.lixo = self.raiz / "Lixo"
+        self.apps.mkdir()
+
+    def app(self, nome, ident, pasta=None):
+        import plistlib
+        c = (pasta or self.apps) / nome / "Contents"
+        (c / "Resources" / "app3").mkdir(parents=True)
+        with open(c / "Info.plist", "wb") as f:
+            plistlib.dump({"CFBundleIdentifier": ident}, f)
+        return c / "Resources" / "app3"
+
+    def tirar(self, aqui, **k):
+        return self.A.tirar(aqui, pastas=[self.apps], lixo=self.lixo, **k)
+
+    def test_os_dois_antigos_vao_para_o_lixo(self):
+        aqui = self.app("FlowFPV.app", "com.paroneto.gyroflowauto3")
+        self.app("Gyroflow Auto 3.app", "com.paroneto.gyroflowauto3")
+        self.app("Gyroflow Auto.app", "com.paroneto.gyroflowauto")
+        self.app("Gyroflow.app", "xyz.gyroflow")          # o Gyroflow de verdade nunca sai
+        self.assertEqual(sorted(self.tirar(aqui)), ["Gyroflow Auto 3.app", "Gyroflow Auto.app"])
+        self.assertEqual(sorted(p.name for p in self.apps.iterdir()), ["FlowFPV.app", "Gyroflow.app"])
+        self.assertEqual(sorted(p.name for p in self.lixo.iterdir()), ["Gyroflow Auto 3.app", "Gyroflow Auto.app"])
+        self.assertEqual(self.tirar(aqui), [])               # de novo: nada a fazer
+
+    def test_versao_2_rodando_fica(self):
+        aqui = self.app("FlowFPV.app", "com.paroneto.gyroflowauto3")
+        self.app("Gyroflow Auto 3.app", "com.paroneto.gyroflowauto3")
+        self.app("Gyroflow Auto.app", "com.paroneto.gyroflowauto")
+        self.assertEqual(self.tirar(aqui, v2_rodando=True), ["Gyroflow Auto 3.app"])
+        self.assertTrue((self.apps / "Gyroflow Auto.app").is_dir())
+
+    def test_app_de_outra_pessoa_com_o_mesmo_nome_fica(self):
+        aqui = self.app("FlowFPV.app", "com.paroneto.gyroflowauto3")
+        self.app("Gyroflow Auto 3.app", "com.outra.empresa")
+        self.assertEqual(self.tirar(aqui), [])
+        self.assertTrue((self.apps / "Gyroflow Auto 3.app").is_dir())
+
+    def test_fora_da_pasta_de_aplicativos_nao_mexe(self):
+        # aberto direto do instalador (ou de Downloads): o antigo instalado continua lá
+        fora = self.raiz / "Volumes" / "FlowFPV"
+        aqui = self.app("FlowFPV.app", "com.paroneto.gyroflowauto3", pasta=fora)
+        self.app("Gyroflow Auto 3.app", "com.paroneto.gyroflowauto3")
+        self.assertEqual(self.tirar(aqui), [])
+        # e o próprio app antigo, quando é ele que está rodando, não se apaga
+        velho = self.apps / "Gyroflow Auto 3.app" / "Contents" / "Resources" / "app3"
+        self.assertEqual(self.tirar(velho), [])
+        self.assertEqual(self.tirar(Path(__file__).resolve().parent), [])   # rodando do código, sem .app
+
+    def test_lixo_ja_tem_um_com_o_mesmo_nome(self):
+        aqui = self.app("FlowFPV.app", "com.paroneto.gyroflowauto3")
+        self.app("Gyroflow Auto 3.app", "com.paroneto.gyroflowauto3")
+        (self.lixo / "Gyroflow Auto 3.app").mkdir(parents=True)
+        self.assertEqual(self.tirar(aqui), ["Gyroflow Auto 3.app"])
+        self.assertEqual(sorted(p.name for p in self.lixo.iterdir()), ["Gyroflow Auto 3 2.app", "Gyroflow Auto 3.app"])
+

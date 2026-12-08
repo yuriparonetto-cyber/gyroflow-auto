@@ -119,6 +119,9 @@ def main():
             nucleo.cartoes = Cartoes(nucleo.estado, nucleo.fila)
         desligar_v2(assumir)
     srv = Servidor(nucleo, interface if interface.is_dir() else None).iniciar()
+    if P.IS_MAC:   # o app mudou de nome: a cópia com o nome antigo sai da pasta Aplicativos
+        from nucleo import antigos
+        threading.Timer(4, lambda: antigos.tirar(AQUI, v2_rodando=bool(pids_v2()))).start()
     (DADOS / "rodando.json").write_text(json.dumps({"pid": os.getpid(), "porta": srv.porta, "chave": srv.chave}),
                                         encoding="utf-8")
     if sem_janela:
