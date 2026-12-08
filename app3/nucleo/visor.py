@@ -128,6 +128,8 @@ class Visor:
     def _voo(self, cid, fontes):
         """Decolagem e pouso já na prévia (a linha do tempo mostra o mesmo recorte que vai sair no render)."""
         c = self.estado.clipe(cid)
+        if not c:      # excluído enquanto preparava
+            return
         auto = c.get("corte_auto")
         if G.voo_atual(auto):
             return

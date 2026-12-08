@@ -90,6 +90,9 @@ class Estado:
         self.projetos = {p["id"]: p for p in d.get("projetos", [])}
         self.ativo = d.get("ativo")
         self.vistos = d.get("vistos", {})      # chave do bruto -> id do clipe (não importa duas vezes)
+        # registro do cartão: chave do bruto -> {nome, quando, projeto, saida}. Excluir vídeo ou projeto não mexe aqui
+        self.feitos = d.get("feitos", {})
+        self.recuperado = d.get("recuperado", False)
         self.clipes = {}
         for p in list(self.projetos.values()):
             self._carregar_projeto(p)
@@ -105,13 +108,69 @@ class Estado:
                 c["estado"] = "na_fila" if c.get("brutos") else "novo"
             c.pop("progresso", None)
             self.clipes[c["id"]] = c
+            if c.get("saida") and c.get("assinatura_saida"):   # feito antes de existir o registro
+                self._anotar_feito(c, p["nome"], c.get("feito"), so_novo=True)
+
+    def _anotar_feito(self, c, projeto, quando, so_novo=False):
+        for k in c.get("chaves") or []:
+            if not (so_novo and k in self.feitos):
+                self.feitos[k] = {"nome": c["nome"], "quando": quando, "projeto": projeto, "saida": c.get("saida")}
+
+    def anotar_feito(self, cid):
+        """O vídeo saiu estabilizado: fica no registro do cartão para sempre."""
+        with self.lock:
+            c = self.clipes.get(cid)
+            if c:
+                self._anotar_feito(c, (self.projetos.get(c["projeto"]) or {}).get("nome"), time.time())
+                self.salvar(c["projeto"])
+
+    def recuperar_feitos(self, historico):
+        """Uma vez só: antes do registro, "já estabilizado" só existia na pasta do projeto e sumia com ela.
+        O Histórico ainda sabe o que terminou. Nome repetido em dois arquivos diferentes fica de fora (dúvida)."""
+        if self.recuperado:
+            return 0
+        try:
+            linhas = Path(historico).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            linhas = []
+        with self.lock:
+            por_nome = {}
+            for k, cid in self.vistos.items():
+                if cid != "migrado-2x":
+                    por_nome.setdefault(Path(k.split("|")[0]).stem, []).append(k)
+            projeto, antes = None, len(self.feitos)
+            for li in linhas:
+                m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+(.*)$", li)
+                if not m:
+                    continue
+                e = re.match(r"\d+ vídeo\(s\) entrando em (.+)\.$", m[2])
+                if e:
+                    projeto = e[1]
+                f = re.match(r"(.+): pronto → ", m[2])
+                ks = por_nome.get(f[1], []) if f else []
+                if len(ks) == 1:
+                    quando = time.mktime(time.strptime(m[1], "%Y-%m-%d %H:%M:%S"))
+                    for k in [k for k, c in self.vistos.items() if c == self.vistos[ks[0]]]:   # e as outras partes dele
+                        self.feitos.setdefault(k, {"nome": f[1], "quando": quando, "projeto": projeto, "saida": None})
+            self.recuperado = True
+            self.salvar()
+            return len(self.feitos) - antes
+
+    def situacao_cartao(self, chave):
+        """novo | feito (já saiu estabilizado) | no_app (entrou, falta estabilizar) | excluido (saiu sem estabilizar)"""
+        with self.lock:
+            cid = self.vistos.get(chave)
+            if chave in self.feitos or cid == "migrado-2x":   # a versão 2 só anotava o que tinha terminado
+                return "feito"
+            return "novo" if cid is None else "no_app" if cid in self.clipes else "excluido"
 
     def salvar(self, projeto_id=None):
         with self.lock:
             gravar_json(self.arquivo, {
                 "versao": 3, "prefs": self.prefs, "padrao": self.padrao, "ativo": self.ativo,
                 "projetos": [{k: v for k, v in p.items() if k != "disponivel"} for p in self.projetos.values()],
-                "vistos": self.vistos})
+                "vistos": self.vistos, "feitos": self.feitos,
+                "recuperado": self.recuperado})
             for pid in ([projeto_id] if projeto_id else list(self.projetos)):
                 p = self.projetos.get(pid)
                 if not p or not Path(p["pasta"]).exists():
@@ -266,3 +325,29 @@ class Estado:
             if c:
                 self.salvar(c["projeto"])
         eventos.emitir("clipe_removido", {"id": cid})
+        return c
+
+    def remover_projeto(self, pid):
+        """Tira o projeto e os clipes do app. Se era o ativo, fica nenhum: o próximo cartão cria um projeto novo
+        em vez de cair sem aviso num projeto antigo. Devolve os clipes que saíram."""
+        with self.lock:
+            fora = [self.clipes.pop(k) for k in [k for k, c in self.clipes.items() if c["projeto"] == pid]]
+            self.projetos.pop(pid, None)
+            if self.ativo == pid:
+                self.ativo = None
+            self.salvar()
+        eventos.emitir("projeto_removido", {"id": pid})
+        eventos.emitir("ativo", {"id": self.ativo})
+        return fora
+
+    def mudar_exportacao(self, pid, pasta):
+        """Pasta onde os estabilizados deste projeto são salvos (None = a pasta do projeto)."""
+        if pasta and not Path(pasta).is_dir():
+            raise ValueError("essa pasta não existe")
+        with self.lock:
+            p = self.projetos[pid]
+            p["exportar"] = str(pasta) if pasta and Path(pasta) != Path(p["pasta"]) else None
+            self.salvar(pid)
+            out = copy.deepcopy(p)
+        eventos.emitir("projeto", out)
+        return out

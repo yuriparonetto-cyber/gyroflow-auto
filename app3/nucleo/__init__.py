@@ -4,10 +4,11 @@ import os
 import threading
 from pathlib import Path
 
+from . import excluir as EX
 from . import gyro as G
 from . import hsp as HSP
 from . import plataforma as P
-from .base import eventos, garantir_pastas, log
+from .base import HISTORICO, eventos, garantir_pastas, log
 from .estado import Estado
 
 
@@ -23,6 +24,9 @@ class Nucleo:
             except Exception as e:
                 log(f"Não consegui trazer os dados da versão 2 ({e}); começando do zero.", "aviso")
         self.estado = Estado()
+        n = self.estado.recuperar_feitos(HISTORICO)
+        if n:
+            log(f"Registro do cartão: {n} vídeo(s) já estabilizados recuperados do Histórico.")
         self.fila = Fila(self.estado, renderizar=renderizar)
         self.cartoes = Cartoes(self.estado, self.fila) if olhar_cartoes else None
         from .visor import Visor
@@ -96,8 +100,11 @@ class Nucleo:
         if rota == "clipes/cancelar":
             return f.cancelar(d.get("id"))
         if rota == "clipes/remover":
-            f.cancelar(d["id"])
-            return e.remover_clipe(d["id"])
+            return EX.clipes(e, f, d.get("ids") or [d["id"]], bool(d.get("arquivos")))
+        if rota == "projetos/remover":
+            return EX.projeto(e, f, d["id"], bool(d.get("arquivos")))
+        if rota == "projetos/exportar":    # onde os estabilizados deste projeto são salvos
+            return e.mudar_exportacao(d["id"], d.get("pasta"))
         if rota == "fila/pausar":
             return f.pausar(bool(d.get("sim", True)))
         if rota == "fila/mover":
@@ -109,6 +116,10 @@ class Nucleo:
             if "gyroflow" in d["prefs"]:      # trocaram o Gyroflow: refaz o que tinha falhado por causa dele
                 self.visor.tentar_de_novo()
             return r
+        if rota == "cartoes/situacao":
+            if d["id"] not in self.cartoes.vistos:
+                raise ValueError("esse cartão não está mais conectado")
+            return self.cartoes.situacao(d["id"])
         if rota == "cartoes/importar":
             return self.cartoes.importar(d["id"], d.get("projeto"))
         if rota == "cartoes/refazer":

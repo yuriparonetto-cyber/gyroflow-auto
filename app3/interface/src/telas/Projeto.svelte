@@ -24,6 +24,20 @@
     novoNome = ''; criando = false
     toast('Projeto criado. Os próximos cartões entram nele.', 'ok')
   }
+  // onde os estabilizados deste projeto são salvos
+  const exporta = $derived(proj?.exportar || proj?.pasta)
+  async function exportarEm(pasta) {
+    try {
+      await post('projetos/exportar', { id: proj.id, pasta })
+      toast('Pronto: os próximos vídeos deste projeto saem nessa pasta. Os que já saíram continuam onde estão.', 'ok', null, 6)
+    } catch (e) { toast(`Não mudei a pasta: ${e.message}`, 'erro') }
+  }
+  async function trocarPasta() {
+    const n = nativo()
+    if (!n) return toast('Disponível na janela do app.', 'info')
+    const p = await n.escolher_pasta('Onde exportar os vídeos deste projeto')
+    if (p) exportarEm(p)
+  }
   async function adicionar() {
     const n = nativo()
     if (!n) return toast('Arraste os vídeos para esta tela.', 'info')
@@ -40,11 +54,17 @@
       <div class="titulo">
         <div class="caps">Projeto</div>
         <h1>{proj.nome}</h1>
-        <button class="pasta dim" onclick={() => post('mostrar', { caminho: proj.pasta })} title="Abrir a pasta">
-          <Icone nome="pasta" tam={14} /> {encurtar(proj.pasta)}
-        </button>
+        <div class="onde">
+          <span class="dim">Exporta em</span>
+          <button class="pasta dim" onclick={() => post('mostrar', { caminho: exporta })} title={exporta}>
+            <Icone nome="pasta" tam={14} /> {encurtar(exporta)}
+          </button>
+          <button class="trocar" onclick={trocarPasta}>Mudar</button>
+          {#if proj.exportar}<button class="trocar" onclick={() => exportarEm(null)}>Voltar para a pasta do projeto</button>{/if}
+        </div>
       </div>
       <div class="acoes">
+        <Botao tipo="sutil" icone="lixo" onclick={() => (app.excluir = { tipo: 'projeto', id: proj.id, nome: proj.nome })}>Excluir projeto</Botao>
         <Botao tipo="sutil" icone="mais" onclick={() => (criando = !criando)}>Novo projeto</Botao>
         <Botao tipo="fantasma" icone="filme" onclick={adicionar}>Adicionar vídeos</Botao>
         <Botao tipo={mostraLateral ? 'sutil' : 'fantasma'} icone="ajustes" onclick={() => (lateral = !mostraLateral)}>Exportação</Botao>
@@ -56,7 +76,7 @@
       </div>
     </header>
   {:else}
-    <header><div><h1>Nenhum projeto ainda</h1><p class="muted">Crie um projeto ou plugue um cartão — ele cria um projeto com a data de hoje.</p></div></header>
+    <header><div><h1>{app.projetos.length ? 'Nenhum projeto aberto' : 'Nenhum projeto ainda'}</h1><p class="muted">Crie um projeto ou plugue um cartão — ele cria um projeto com a data de hoje.</p></div></header>
   {/if}
 
   {#if criando || !proj}
@@ -101,6 +121,9 @@
   h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.02em; }
   .pasta { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; padding: 2px 0; font-size: 12.5px; max-width: 520px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .onde { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+  .trocar { background: none; border: none; padding: 2px 0; color: var(--ciano); font-size: 12.5px; font-weight: 650; }
+  .trocar:hover { text-decoration: underline; }
   .pasta:hover { color: var(--ciano); }
   .acoes { display: flex; gap: 8px; flex-wrap: wrap; }
   .novo { display: flex; gap: 10px; animation: abre 260ms var(--suave); }

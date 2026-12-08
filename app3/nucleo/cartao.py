@@ -90,18 +90,37 @@ class Cartoes:
                 log(f"Erro ao olhar os cartões: {e}", "erro")
             time.sleep(2)
 
+    def lista(self, arquivos):
+        """O que o app sabe de cada vídeo do cartão (vale mesmo para o que já foi excluído do app)."""
+        out = []
+        for f in arquivos:
+            k = chave_arquivo(f)
+            r = self.estado.feitos.get(k) or {}
+            out.append({"nome": f.name, "situacao": self.estado.situacao_cartao(k), "quando": r.get("quando"),
+                        "projeto": r.get("projeto")})
+        return out
+
+    def situacao(self, vid):
+        """Lista atualizada do cartão que está na tela (os vídeos podem ter terminado depois que ele entrou)."""
+        return {"arquivos": self.lista(achar_videos(Path(vid)))}
+
     def _novo(self, vol: Path):
         try:
             arquivos = achar_videos(vol)
             novos = [f for f in arquivos if chave_arquivo(f) not in self.estado.vistos]
+            lista = self.lista(arquivos)
         except OSError:
             return
+        conta = lambda s: sum(x["situacao"] == s for x in lista)
         cams = sorted({camera_do_nome(f.name) for f in arquivos}) or ["?"]
         aviso = {"id": str(vol), "nome": P.volume_label(vol), "camera": " + ".join(cams),
-                 "total": len(arquivos), "novos": len(novos),
+                 "total": len(arquivos), "novos": len(novos), "feitos": conta("feito"),
+                 "faltam": conta("no_app") + conta("excluido"), "arquivos": lista,
                  "gb": round(sum(f.stat().st_size for f in novos) / 1e9, 1),
                  "projeto": self.estado.projeto(self.estado.ativo)}
-        log(f"Cartão {aviso['nome']} ({aviso['camera']}): {len(arquivos)} vídeos, {len(novos)} novos.")
+        log(f"Cartão {aviso['nome']} ({aviso['camera']}): {len(arquivos)} vídeos, {len(novos)} novos, "
+            f"{aviso['feitos']} já estabilizados"
+            + (f", {aviso['faltam']} já vistos e ainda não estabilizados." if aviso["faltam"] else "."))
         with self._lock:
             self.pendentes[aviso["id"]] = aviso
         eventos.emitir("cartao", aviso)
@@ -216,20 +235,35 @@ class Cartoes:
             log(f"{len(grupos)} vídeo(s) entrando em {proj['nome']}.")
             guardar = copiar_brutos and self.estado.prefs.get("guardar_brutos", True)
             for c, g in clipes:
+                sumiu = lambda cid=c["id"]: cid not in self.estado.clipes     # excluído durante a cópia
+                if sumiu():
+                    continue
                 if guardar:
                     pasta = Path(proj["pasta"]) / "BRUTOS"
                     self.estado.mudar(c["id"], persistir=False, estado="copiando")
                     total = sum(p.stat().st_size for p in g["partes"])
                     feito = 0
-                    brutos = []
+                    brutos, feitas = [], []
                     for parte in g["partes"]:
+                        if sumiu():
+                            break
                         tam = parte.stat().st_size
                         destino = nome_livre(pasta, parte)
-                        copiar(parte, destino, progresso=lambda pct, f=feito, t=tam: self.estado.progresso(
-                            c["id"], "copiando", (f + t * pct / 100) / total * 100 if total else 100))
+                        nova = not destino.exists()
+                        try:
+                            copiar(parte, destino, cancelado=sumiu, progresso=lambda pct, f=feito, t=tam: self.estado.progresso(
+                                c["id"], "copiando", (f + t * pct / 100) / total * 100 if total else 100))
+                        except InterruptedError:
+                            break
+                        if nova:
+                            feitas.append((parte, destino))
                         feito += tam
                         brutos.append(str(destino))
-                    self.estado.mudar(c["id"], brutos=brutos)
+                    if not self.estado.mudar(c["id"], brutos=brutos):
+                        for parte, destino in feitas:   # a cópia que acabou de ser feita; o original segue no cartão
+                            if parte.exists():
+                                destino.unlink(missing_ok=True)
+                        continue
                 else:
                     self.estado.mudar(c["id"], brutos=[str(p) for p in g["partes"]], direto=bool(copiar_brutos))
                 if iniciar:

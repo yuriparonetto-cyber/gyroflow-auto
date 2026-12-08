@@ -16,6 +16,7 @@ export const app = $state({
   historico: [],
   tela: 'inicio',          // inicio | projeto | historico | ajustes
   clipeAberto: null,       // editor aberto por cima da tela
+  excluir: null,           // confirmação aberta: { tipo: 'clipe' | 'projeto', id, nome }
   toasts: [],
   atualizacao: null,       // {v, url} quando há versão nova publicada
   gyro: { achou: true, loja: false },   // Gyroflow instalado; loja = o da App Store (só lê dentro da pasta dele)
@@ -63,6 +64,10 @@ export function iniciarEventos() {
         break
       case 'clipe_removido': delete app.clipes[d.id]; break
       case 'projeto': upsert(app.projetos, d); break
+      case 'projeto_removido':
+        app.projetos = app.projetos.filter((p) => p.id !== d.id)
+        for (const c of Object.values(app.clipes)) if (c.projeto === d.id) delete app.clipes[c.id]
+        break
       case 'ativo': app.ativo = d.id; break
       case 'padrao': app.padrao = d; break
       case 'prefs': app.prefs = d; break

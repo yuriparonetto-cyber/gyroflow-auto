@@ -8,6 +8,7 @@
   import Helice from './comp/Helice.svelte'
   import Abertura from './comp/Abertura.svelte'
   import Toasts from './comp/Toasts.svelte'
+  import Excluir from './comp/Excluir.svelte'
   import FilaGaveta from './comp/FilaGaveta.svelte'
   import Inicio from './telas/Inicio.svelte'
   import Projeto from './telas/Projeto.svelte'
@@ -126,6 +127,7 @@
   </main>
 </div>
 
+<Excluir />
 <Toasts />
 
 {#if fase !== 'fim'}<Abertura pronto={app.pronto || !!erro} alvo={() => pouso} bind:fase />{/if}

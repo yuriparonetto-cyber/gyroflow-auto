@@ -1,5 +1,5 @@
 <script>
-  import { ATIVOS, ESTADOS, tempo } from '../lib/estado.svelte.js'
+  import { app, ATIVOS, ESTADOS, tempo } from '../lib/estado.svelte.js'
   import { post, arquivo } from '../lib/api.js'
   import Etiqueta from './Etiqueta.svelte'
   import Progresso from './Progresso.svelte'
@@ -32,6 +32,11 @@
     <div class="nome" title={clipe.nome}>{clipe.nome}</div>
     <div class="linha">
       <Etiqueta estado={clipe.estado} />
+      <button class="ir lixo" title="Excluir do projeto" aria-label="Excluir {clipe.nome}"
+        onkeydown={(e) => e.stopPropagation()}
+        onclick={(e) => { e.stopPropagation(); app.excluir = { tipo: 'clipe', id: clipe.id, nome: clipe.nome } }}>
+        <Icone nome="lixo" tam={14} />
+      </button>
       {#if podeIniciar}
         <button class="ir" title="Estabilizar" onclick={(e) => { e.stopPropagation(); post('clipes/estabilizar', { ids: [clipe.id] }) }}>
           <Icone nome={clipe.estado === 'novo' ? 'play' : 'refazer'} tam={14} />
@@ -69,6 +74,8 @@
   .ir { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--linha2); background: var(--surf2); color: var(--texto);
     display: grid; place-items: center; transition: background var(--medio), transform var(--rapido); }
   .ir:hover { background: var(--violeta); border-color: transparent; }
+  .lixo { margin-left: auto; color: var(--muted); background: transparent; border-color: transparent; }
+  .lixo:hover { background: rgba(248, 113, 113, .16); color: var(--erro); }
   .ir:active { transform: scale(.9); }
   .prog { margin-top: 10px; }
   .erro { margin-top: 8px; font-size: 12px; color: var(--erro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

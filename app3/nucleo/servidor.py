@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import plataforma as P
 from .base import CACHE, DADOS, HISTORICO, eventos
 
-VERSAO = "3.3.0"
+VERSAO = "3.4.0"
 
 
 class Servidor:
@@ -142,7 +142,8 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ arquivos
     def _permitido(self, p: Path):
         p = p.resolve()
-        raizes = [DADOS, CACHE, P.GYRO_DATA] + [Path(x["pasta"]) for x in self.servidor.nucleo.estado.projetos.values()]
+        raizes = [DADOS, CACHE, P.GYRO_DATA] + [
+            Path(x[k]) for x in list(self.servidor.nucleo.estado.projetos.values()) for k in ("pasta", "exportar") if x.get(k)]
         raizes += [Path(b).parent for c in self.servidor.nucleo.estado.clipes.values() for b in c.get("brutos", [])]
         return any(str(p).startswith(str(Path(r).resolve())) for r in raizes)
 

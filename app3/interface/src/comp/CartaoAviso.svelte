@@ -17,6 +17,17 @@
     return () => clearInterval(t)
   })
   const destino = $derived(app.projetos.find((p) => p.id === app.ativo))
+  // registro do cartão: o que já saiu estabilizado, mesmo que o vídeo ou o projeto tenha sido excluído do app
+  const SIT = { novo: ['Novo', 'var(--ciano)'], feito: ['Já estabilizado', 'var(--ok)'],
+    no_app: ['No app, falta estabilizar', 'var(--aviso)'], excluido: ['Já entrou, sem registro de estabilizado', 'var(--aviso)'] }
+  let aberta = $state(false)
+  let recente = $state(null)
+  const lista = $derived(recente || cartao.arquivos || [])
+  const feitos = $derived(lista.filter((a) => a.situacao === 'feito').length)
+  const faltam = $derived(lista.filter((a) => a.situacao === 'no_app' || a.situacao === 'excluido').length)
+  const atualizar = () => post('cartoes/situacao', { id: cartao.id }).then((r) => (recente = r.arquivos)).catch(() => {})
+  $effect(() => { app.tela; atualizar() })
+  const data = (q) => (q ? new Date(q * 1000).toLocaleDateString('pt-BR') : '')
 </script>
 <div class="cartao" class:vazio={!cartao.novos}>
   <div class="ic"><Icone nome="cartao" tam={26} /></div>
@@ -28,7 +39,14 @@
         ({cartao.gb} GB) → {destino ? destino.nome : 'projeto novo de hoje'}{#if !app.prefs.guardar_brutos} · direto do cartão, sem copiar os originais{/if}
       </div>
     {:else}
-      <div class="muted">Nada novo: os {cartao.total} vídeos deste cartão já estão no app.</div>
+      <div class="muted">Nenhum vídeo novo entre os {cartao.total} deste cartão.</div>
+    {/if}
+    {#if lista.length}
+      <div class="reg">
+        {#if feitos}<span style:color="var(--ok)">{feitos} já estabilizado{feitos > 1 ? 's' : ''}</span>{/if}
+        {#if faltam}<span style:color="var(--aviso)">{faltam} ainda não estabilizado{faltam > 1 ? 's' : ''}</span>{/if}
+        <button class="ver" onclick={() => { aberta = !aberta; if (aberta) atualizar() }}>{aberta ? 'Fechar lista' : 'Ver lista'}</button>
+      </div>
     {/if}
   </div>
   {#if cartao.novos}
@@ -46,15 +64,27 @@
         titulo="Estabiliza de novo os vídeos deste cartão com os ajustes atuais">Refazer mesmo assim</Botao>
     </div>
   {/if}
+  {#if aberta}
+    <div class="lista">
+      {#each lista as a, i (i)}
+        <div class="arq"><b>{a.nome}</b><span style:color={SIT[a.situacao][1]}>{SIT[a.situacao][0]}</span>
+          <span class="dim">{[a.projeto, data(a.quando)].filter(Boolean).join(' · ')}</span></div>
+      {/each}
+    </div>
+  {/if}
 </div>
 <style>
-  .cartao { position: relative; overflow: hidden; display: flex; align-items: center; gap: 16px; padding: 16px 18px;
+  .cartao { position: relative; overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 16px 18px;
     border-radius: var(--r4); background: linear-gradient(120deg, rgba(139, 92, 246, .16), rgba(34, 211, 238, .08) 60%, var(--surf));
     border: 1px solid rgba(139, 92, 246, .35); box-shadow: var(--sombra-viva); animation: entra 420ms var(--mola); }
   .vazio { background: var(--surf); border-color: var(--linha); box-shadow: none; }
   .ic { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; color: #fff; background: var(--grad); flex: none; }
   .vazio .ic { background: var(--surf3); color: var(--muted); }
-  .info { flex: 1; min-width: 0; }
+  .info { flex: 1; min-width: 220px; }
+  .reg { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; font-size: 12.5px; font-weight: 600; }
+  .ver { background: none; border: none; padding: 0; color: var(--muted); font-weight: 650; text-decoration: underline; }
+  .lista { flex-basis: 100%; max-height: 240px; overflow: auto; border-top: 1px solid var(--linha); padding-top: 8px; }
+  .arq { display: grid; grid-template-columns: 1fr 1.3fr 1.5fr; gap: 12px; padding: 5px 2px; font-size: 12.5px; }
   .titulo { font-weight: 700; font-size: 15px; }
   .acoes { display: flex; gap: 8px; }
   .contagem { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--grad); transition: width 100ms linear; }

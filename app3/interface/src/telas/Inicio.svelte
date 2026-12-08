@@ -14,7 +14,9 @@
     fila: clipes.filter((c) => ['na_fila', 'copiando', 'juntando', 'analisando', 'estabilizando', 'aplicando_cor'].includes(c.estado)).length,
     novos: clipes.filter((c) => ['novo', 'desatualizado', 'erro', 'cancelado'].includes(c.estado)).length,
   })
-  const recentes = $derived([...app.projetos].sort((a, b) => (b.criado || 0) - (a.criado || 0)).slice(0, 6))
+  let todos = $state(false)
+  const ordenados = $derived([...app.projetos].sort((a, b) => (b.criado || 0) - (a.criado || 0)))
+  const recentes = $derived(todos ? ordenados : ordenados.slice(0, 6))
   const hora = new Date().getHours()
   const saudacao = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'
 </script>
@@ -65,10 +67,10 @@
         <div>
           <div class="caps">Projeto atual</div>
           <h2>{proj.nome}</h2>
-          <span class="dim caminho" title={proj.pasta}>{encurtar(proj.pasta)}</span>
+          <span class="dim caminho" title={proj.exportar || proj.pasta}>{encurtar(proj.exportar || proj.pasta)}</span>
         </div>
         <div class="acoes">
-          <Botao tipo="fantasma" icone="abrir" onclick={() => post('mostrar', { caminho: proj.pasta })}>Abrir pasta</Botao>
+          <Botao tipo="fantasma" icone="abrir" onclick={() => post('mostrar', { caminho: proj.exportar || proj.pasta })}>Abrir pasta</Botao>
           <Botao tipo="primario" icone="seta" onclick={() => (app.tela = 'projeto')}>Ver vídeos</Botao>
         </div>
       </div>
@@ -80,17 +82,23 @@
     </section>
   {/if}
 
-  {#if recentes.length > 1}
+  {#if recentes.length > 1 || (recentes.length && !proj)}
     <section>
-      <div class="caps" style="margin-bottom:12px">Projetos recentes</div>
+      <div class="cab-rec">
+        <div class="caps">{todos ? 'Todos os projetos' : 'Projetos recentes'}</div>
+        {#if ordenados.length > 6}<Botao tipo="sutil" tam="p" onclick={() => (todos = !todos)}>{todos ? 'Só os recentes' : `Ver todos (${ordenados.length})`}</Botao>{/if}
+      </div>
       <div class="recentes">
         {#each recentes as r, i (r.id)}
+          <div class="rec-caixa">
           <button class="rec" class:ativo={r.id === app.ativo} style:--i={i}
             onclick={() => { post('projetos/ativar', { id: r.id }); app.tela = 'projeto' }}>
             <Icone nome="pasta" tam={20} />
             <span class="n">{r.nome}</span>
             <span class="dim num">{clipesDe(r.id).length} vídeos</span>
           </button>
+          <button class="rec-x" title="Excluir projeto" aria-label="Excluir {r.nome}" onclick={() => (app.excluir = { tipo: 'projeto', id: r.id, nome: r.nome })}><Icone nome="lixo" tam={14} /></button>
+          </div>
         {/each}
       </div>
     </section>
@@ -124,6 +132,10 @@
   .rec { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px; border-radius: var(--r3);
     background: var(--bg2); border: 1px solid var(--linha); color: var(--muted); text-align: left;
     transition: transform var(--medio) var(--suave), border-color var(--medio); animation: entra 360ms var(--suave) backwards; animation-delay: calc(var(--i) * 40ms); }
+  .cab-rec { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 10px; }
+  .rec-caixa { position: relative; display: grid; }
+  .rec-x { position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; border: none; border-radius: 50%; background: transparent; color: var(--dim); display: grid; place-items: center; transition: all var(--medio); }
+  .rec-x:hover { background: rgba(248, 113, 113, .16); color: var(--erro); }
   .rec:hover { transform: translateY(-2px); border-color: var(--linha2); color: var(--texto); }
   .rec.ativo { border-color: rgba(139, 92, 246, .5); color: var(--violeta); }
   .n { color: var(--texto); font-weight: 650; }

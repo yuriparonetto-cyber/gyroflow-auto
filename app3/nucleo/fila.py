@@ -153,7 +153,7 @@ class Fila:
         c = self.estado.clipe(cid)
         if not c:
             return
-        cancelado = lambda: cid in self.cancelar_ids
+        cancelado = lambda: cid in self.cancelar_ids or cid not in self.estado.clipes   # excluído também para
         pausado = lambda: self.pausada
         trabalho = CACHE / cid
         trabalho.mkdir(parents=True, exist_ok=True)
@@ -169,6 +169,9 @@ class Fila:
             falta = [f.name for f in fontes if not f.exists()]
             if falta:
                 raise RuntimeError(f"não achei {', '.join(falta)} (o cartão ou o HD está conectado?)")
+            proj = self.estado.projeto(c["projeto"])
+            if proj and proj.get("exportar") and not Path(proj["exportar"]).is_dir():
+                raise RuntimeError(f"não achei a pasta de exportação do projeto: {proj['exportar']} (o HD está conectado?)")
             prefs = self.estado.prefs
             exe = G.gyroflow(prefs.get("gyroflow"))
             tem_gyro = bool(exe and Path(exe).exists())
@@ -190,7 +193,7 @@ class Fila:
             if cancelado():
                 raise G.Cancelado()
             # 2. ajustes lidos AGORA (o que estiver na tela vale)
-            aj = self.estado.clipe(cid)["ajustes"]
+            aj = (self.estado.clipe(cid) or c)["ajustes"]
             usar_hsp = aj["estab"].get("motor") == "hsp"
             if usar_hsp and (c["camera"] != "GoPro" or not P.IS_MAC):
                 log(f"{c['nome']}: o HyperSmooth Pro só vale para GoPro no Mac; este vai pelo Gyroflow.", "aviso")
@@ -281,7 +284,14 @@ class Fila:
                 out = com_cor
             # 5. entrega na pasta do projeto
             proj = self.estado.projeto(c["projeto"])
+            if cancelado():
+                raise G.Cancelado()
             pasta = Path(proj["pasta"]) if proj else Path(prefs["pasta_destino"])
+            if proj and proj.get("exportar"):
+                if Path(proj["exportar"]).is_dir():
+                    pasta = Path(proj["exportar"])
+                else:             # o HD saiu no meio: não perde o vídeo que já ficou pronto
+                    log(f"{c['nome']}: a pasta de exportação sumiu; salvei na pasta do projeto.", "aviso")
             pasta.mkdir(parents=True, exist_ok=True)
             with self._entrega:   # dois clipes terminando juntos não podem escolher o mesmo nome
                 final = pasta / out.name
@@ -292,6 +302,7 @@ class Fila:
                 shutil.move(str(out), str(final))
             self.estado.mudar(cid, estado="pronto", saida=str(final), assinatura_saida=assinatura(aj), erro=None,
                               feito=time.time())
+            self.estado.anotar_feito(cid)
             with self._lock:
                 self._fez += 1
                 if c.get("direto"):
@@ -301,6 +312,8 @@ class Fila:
             self.estado.mudar(cid, estado="cancelado")
             log(f"{c['nome']}: cancelado.")
         except Exception as e:
+            if cid not in self.estado.clipes:      # excluído no meio: não é erro
+                return
             with self._lock:
                 self._erros += 1
             self.estado.mudar(cid, estado="erro", erro=str(e))

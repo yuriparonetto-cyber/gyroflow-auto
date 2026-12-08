@@ -353,6 +353,32 @@ def _esc_as(s):
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def para_lixo(p):
+    """Manda um arquivo para o Lixo do sistema (o do próprio disco). Se não der, levanta erro: nunca apaga de vez."""
+    p = Path(p)
+    if IS_MAC:
+        from Foundation import NSURL, NSFileManager
+        ok, _, erro = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+            NSURL.fileURLWithPath_(str(p)), None, None)
+        if not ok:
+            raise OSError(str(erro.localizedDescription()) if erro else "o macOS recusou")
+    elif IS_WIN:
+        import ctypes
+        from ctypes import wintypes as W
+
+        class Op(ctypes.Structure):
+            _fields_ = [("hwnd", W.HWND), ("wFunc", W.UINT), ("pFrom", W.LPCWSTR), ("pTo", W.LPCWSTR),
+                        ("fFlags", W.WORD), ("fAnyOperationsAborted", W.BOOL), ("hNameMappings", W.LPVOID),
+                        ("lpszProgressTitle", W.LPCWSTR)]
+        # FO_DELETE com ALLOWUNDO | NOCONFIRMATION | NOERRORUI | WANTNUKEWARNING (disco sem Lixeira: o Windows pergunta)
+        op = Op(None, 3, str(p) + "\0", None, 0x40 | 0x10 | 0x400 | 0x4000, False, None, None)
+        r = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        if r or op.fAnyOperationsAborted or p.exists():
+            raise OSError(f"o Windows recusou (código {r})")
+    else:
+        raise OSError("sem Lixo neste sistema")
+
+
 def notify(title, msg, sound=None):
     try:
         if IS_MAC:

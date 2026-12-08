@@ -829,3 +829,161 @@ class TesteBitrate(unittest.TestCase):
             self.assertEqual(HSP.fator_taxa(1920, 1080, 30), 1.0)    # outro formato não herda
         finally:
             HSP.ARQ_TAXA = antes
+
+
+class BaseExcluir:
+    def setUp(self):
+        from nucleo import excluir
+        self.X = excluir
+        self.base = Path(tempfile.mkdtemp(prefix="gfa3_excluir_", dir=TMP))
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.prefs["pasta_destino"] = str(self.base / "saida")
+        self.proj = self.estado.criar_projeto("Teste")
+        self.pasta = Path(self.proj["pasta"])
+        self.fila = Fila(self.estado, renderizar=RenderFalso(1.5))
+        self.lixo, self._antes = [], P.para_lixo
+
+        def lixo(p):
+            self.lixo.append(Path(p).name)
+            Path(p).unlink()
+        P.para_lixo = lixo
+
+    def tearDown(self):
+        P.para_lixo = self._antes
+
+    def pronto(self, nome="GX010001", copiado=True):
+        cartao = self.base / "cartao" / f"{nome}.MP4"
+        bruto = self.pasta / "BRUTOS" / f"{nome}.MP4"
+        saida = self.pasta / f"{nome}_stabilized.mp4"
+        for f in (cartao, bruto, saida):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+        c = self.estado.adicionar_clipe(self.proj["id"], "GoPro", [cartao if copiado else bruto], {}, chaves=[nome])
+        self.estado.mudar(c["id"], brutos=[str(bruto)], saida=str(saida), estado="pronto")
+        return c["id"], cartao, bruto, saida
+
+    def novo(self):
+        v = video_teste(self.base / "GX010050.MP4")
+        c = self.estado.adicionar_clipe(self.proj["id"], "GoPro", [v], ler_info(v))
+        self.estado.mudar(c["id"], brutos=[str(v)])
+        self.estado.ajustar_clipe(c["id"], {"corte": {"auto": False}})
+        self.fila.enfileirar(c["id"])
+        return c["id"]
+
+
+class TesteExcluir(BaseExcluir, unittest.TestCase):
+    """Excluir vídeo/projeto: só o que o app criou vai para o Lixo, e só quando pedem."""
+    def test_sem_lixo_os_arquivos_ficam(self):
+        cid, *arqs = self.pronto()
+        self.X.clipes(self.estado, self.fila, [cid])
+        self.assertTrue(all(f.exists() for f in arqs))
+        self.assertEqual(self.lixo, [])
+        self.assertNotIn(cid, Estado(self.base / "estado.json").clipes)    # não volta ao reabrir
+        self.assertIn("GX010001", self.estado.vistos)                      # nem entra sozinho pelo cartão
+
+    def test_com_lixo_vai_o_estabilizado_e_a_copia_nunca_o_cartao(self):
+        cid, cartao, bruto, saida = self.pronto()
+        r = self.X.clipes(self.estado, self.fila, [cid], True)
+        self.assertEqual(r["lixo"], 2)
+        self.assertTrue(cartao.exists())
+        self.assertFalse(bruto.exists() or saida.exists())
+
+    def test_original_arrastado_de_brutos_nao_e_tocado(self):
+        cid, _, bruto, saida = self.pronto(copiado=False)
+        self.X.clipes(self.estado, self.fila, [cid], True)
+        self.assertTrue(bruto.exists())
+        self.assertFalse(saida.exists())
+
+    def test_arquivo_usado_por_outro_projeto_fica(self):
+        cid, _, bruto, _ = self.pronto()
+        outro = self.estado.criar_projeto("Outro")
+        self.estado.adicionar_clipe(outro["id"], "GoPro", [bruto], {})
+        self.X.clipes(self.estado, self.fila, [cid], True)
+        self.assertTrue(bruto.exists())
+
+    def test_projeto_com_lixo_preserva_o_que_nao_e_do_app(self):
+        self.pronto()
+        meu = self.pasta / "edicao.prproj"
+        meu.write_text("x")
+        self.X.projeto(self.estado, self.fila, self.proj["id"], True)
+        self.assertTrue(meu.exists())
+        self.assertFalse((self.pasta / "BRUTOS").exists())
+        self.assertIsNone(self.estado.ativo)
+        novo = self.estado.criar_projeto("Teste")     # mesmo nome não traz os vídeos de volta
+        self.assertEqual(self.estado.clipes_do_projeto(novo["id"]), [])
+
+    def test_lixo_recusado_nao_apaga(self):
+        def nao(p):
+            raise OSError("sem Lixo")
+        P.para_lixo = nao
+        cid, _, bruto, saida = self.pronto()
+        r = self.X.clipes(self.estado, self.fila, [cid], True)
+        self.assertEqual(len(r["falhas"]), 2)
+        self.assertTrue(bruto.exists() and saida.exists())
+
+    def test_excluir_estabilizando_para_e_nao_entrega(self):
+        cid = self.novo()
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "estabilizando"))
+        self.X.clipes(self.estado, self.fila, [cid])
+        self.assertTrue(esperar(lambda: not self.fila.atuais))
+        self.assertEqual(list(self.pasta.glob("*.mp4")), [])
+        self.assertEqual(self.fila._erros, 0)
+
+    def test_exporta_na_pasta_escolhida(self):
+        fora = self.base / "HD"
+        self.assertRaises(ValueError, self.estado.mudar_exportacao, self.proj["id"], str(fora))
+        fora.mkdir()
+        self.estado.mudar_exportacao(self.proj["id"], str(fora))
+        self.assertEqual(Estado(self.base / "estado.json").projeto(self.proj["id"])["exportar"], str(fora))
+        cid = self.novo()
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+        self.assertEqual(Path(self.estado.clipe(cid)["saida"]).parent, fora)
+
+    def test_pasta_de_exportacao_desconectada_avisa_antes(self):
+        fora = self.base / "HD"
+        fora.mkdir()
+        self.estado.mudar_exportacao(self.proj["id"], str(fora))
+        fora.rmdir()
+        cid = self.novo()
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "erro"))
+        self.assertIn("pasta de exportação", self.estado.clipe(cid)["erro"])
+        self.assertFalse(fora.exists())
+
+
+class TesteRegistroDoCartao(BaseExcluir, unittest.TestCase):
+    """O que já saiu estabilizado fica anotado mesmo depois de excluir o vídeo ou o projeto."""
+    def test_registro_sobrevive_a_excluir_video_e_projeto(self):
+        cid = self.novo()
+        with self.estado.lock:
+            self.estado.clipes[cid]["chaves"] = ["A|1"]
+            self.estado.vistos["A|1"] = cid
+        self.assertEqual(self.estado.situacao_cartao("A|1"), "no_app")
+        self.assertTrue(esperar(lambda: "A|1" in self.estado.feitos))
+        self.X.clipes(self.estado, self.fila, [cid], True)
+        self.X.projeto(self.estado, self.fila, self.proj["id"], True)
+        e = Estado(self.base / "estado.json")
+        self.assertEqual(e.situacao_cartao("A|1"), "feito")
+        self.assertEqual(e.feitos["A|1"]["projeto"], "Teste")
+
+    def test_situacoes(self):
+        cid, *_ = self.pronto()           # "pronto" sem passar pela fila: não conta como estabilizado
+        self.X.clipes(self.estado, self.fila, [cid])
+        self.assertEqual(self.estado.situacao_cartao("GX010001"), "excluido")
+        self.estado.vistos["B|2"] = "migrado-2x"
+        self.assertEqual(self.estado.situacao_cartao("B|2"), "feito")
+        self.assertEqual(self.estado.situacao_cartao("C|3"), "novo")
+
+    def test_feitos_antigos_entram_no_registro(self):
+        cid, *_ = self.pronto()
+        self.estado.mudar(cid, assinatura_saida="abc")
+        self.assertEqual(Estado(self.base / "estado.json").situacao_cartao("GX010001"), "feito")
+
+    def test_recupera_do_historico_uma_vez(self):
+        h = self.base / "h.log"
+        h.write_text("2026-12-05 10:54:27  1 vídeo(s) entrando em PRIME.\n2026-12-05 10:58:53  GX1: pronto → GX1_stabilized.mp4\n"
+                     "2026-12-05 11:00:00  GX2: pronto → GX2_stabilized.mp4\n", encoding="utf-8")
+        self.estado.vistos.update({"GX1.MP4|1": "a", "GX2.MP4|1": "b", "GX2.MP4|2": "c", "GX3.MP4|1": "d"})
+        self.assertEqual(self.estado.recuperar_feitos(h), 1)
+        self.assertEqual(self.estado.feitos["GX1.MP4|1"]["projeto"], "PRIME")
+        self.assertEqual(self.estado.situacao_cartao("GX2.MP4|1"), "excluido")   # dois com o mesmo nome: não chuta
+        self.assertEqual(Estado(self.base / "estado.json").recuperar_feitos(h), 0)

@@ -88,6 +88,7 @@
         Aplicar a todos
       </Botao>
       <div class="dir">
+        <Botao tipo="sutil" icone="lixo" onclick={() => (app.excluir = { tipo: 'clipe', id: c.id, nome: c.nome })}>Excluir</Botao>
         {#if c.saida}<Botao tipo="fantasma" icone="abrir" onclick={() => post('mostrar', { caminho: c.saida })}>Mostrar arquivo</Botao>{/if}
         {#if podeIniciar}
           <Botao tipo="primario" icone={c.estado === 'novo' ? 'play' : 'refazer'} onclick={() => post('clipes/estabilizar', { ids: [c.id] })}>
