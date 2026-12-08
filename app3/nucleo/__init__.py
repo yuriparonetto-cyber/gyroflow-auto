@@ -124,6 +124,8 @@ class Nucleo:
             return self.cartoes.importar(d["id"], d.get("projeto"))
         if rota == "cartoes/refazer":
             return self.cartoes.refazer(d["id"])
+        if rota == "cartoes/segurar":
+            return self.cartoes.segurar(d["id"])
         if rota == "cartoes/ignorar":
             return self.cartoes.ignorar(d["id"])
         if rota == "importar":

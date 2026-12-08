@@ -68,6 +68,7 @@ class Cartoes:
 
     def __init__(self, estado, fila):
         self.estado, self.fila = estado, fila
+        self._ligou = time.time()
         self.vistos = set()
         self.pendentes = {}      # id do cartão -> info do aviso
         self._timers = {}
@@ -121,11 +122,17 @@ class Cartoes:
         log(f"Cartão {aviso['nome']} ({aviso['camera']}): {len(arquivos)} vídeos, {len(novos)} novos, "
             f"{aviso['feitos']} já estabilizados"
             + (f", {aviso['faltam']} já vistos e ainda não estabilizados." if aviso["faltam"] else "."))
+        auto = bool(novos and self.automatico() and self.estado.prefs.get("auto_iniciar"))
+        seg = float(self.estado.prefs.get("segundos_auto", 10))
+        # cartão já plugado quando o app abre: a contagem espera a animação de abertura
+        espera = seg + (4 if time.time() - self._ligou < 5 else 0)
+        aviso.update(comeca=time.time() + espera if auto else None, segundos=seg)
         with self._lock:
             self.pendentes[aviso["id"]] = aviso
         eventos.emitir("cartao", aviso)
-        if novos and self.automatico() and self.estado.prefs.get("auto_iniciar"):
-            t = threading.Timer(float(self.estado.prefs.get("segundos_auto", 6)), self.importar, args=(aviso["id"],))
+        if auto:
+            P.notify(P.NOME_APP, f"{len(novos)} vídeo(s) novo(s) no cartão: começo a estabilizar em {espera:.0f} segundos.")
+            t = threading.Timer(espera, self.importar, args=(aviso["id"],))
             t.daemon = True
             with self._lock:
                 self._timers[aviso["id"]] = t
@@ -141,6 +148,18 @@ class Cartoes:
 
     def automatico(self):
         return self.estado.prefs.get("modo", "automatico") != "manual"
+
+    def segurar(self, vid):
+        """Cancelar na contagem: não começa sozinho, mas o cartão continua na tela para começar quando quiser."""
+        with self._lock:
+            t = self._timers.pop(vid, None)
+            aviso = self.pendentes.get(vid)
+            if aviso:
+                aviso["comeca"] = None
+        if t:
+            t.cancel()
+        if aviso:
+            eventos.emitir("cartao", aviso)
 
     def ignorar(self, vid):
         """A pessoa clicou Agora não: não começa sozinho."""

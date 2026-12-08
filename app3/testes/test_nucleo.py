@@ -987,3 +987,33 @@ class TesteRegistroDoCartao(BaseExcluir, unittest.TestCase):
         self.assertEqual(self.estado.feitos["GX1.MP4|1"]["projeto"], "PRIME")
         self.assertEqual(self.estado.situacao_cartao("GX2.MP4|1"), "excluido")   # dois com o mesmo nome: não chuta
         self.assertEqual(Estado(self.base / "estado.json").recuperar_feitos(h), 0)
+
+
+class TesteContagem(unittest.TestCase):
+    def test_contagem_manda_a_hora_e_comeca_sozinho(self):
+        from nucleo.cartao import Cartoes
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        (base / "DCIM" / "100GOPRO").mkdir(parents=True)
+        (base / "DCIM" / "100GOPRO" / "GX010001.MP4").write_text("x")
+        car = object.__new__(Cartoes)
+        car.estado = Estado(base / "estado.json")
+        self.assertEqual(car.estado.prefs["segundos_auto"], 10)
+        car.pendentes, car._timers, car._lock, chamou = {}, {}, threading.Lock(), []
+        car.importar = chamou.append
+        antes, P.notify = P.notify, lambda *a, **k: None
+        try:
+            for modo, ligou, espera in (("manual", 0, None), ("automatico", 0, 0.3), ("automatico", time.time(), 4.3)):
+                car.estado.prefs.update(modo=modo, segundos_auto=0.3)
+                car._ligou = ligou
+                car._novo(base)
+                a = car.pendentes[str(base)]
+                if espera is None:
+                    self.assertIsNone(a["comeca"])
+                else:
+                    self.assertAlmostEqual(a["comeca"] - time.time(), espera, delta=0.25)
+            self.assertTrue(esperar(lambda: chamou == [str(base)], 3))
+            car.segurar(str(base))      # Cancelar: não começa, mas o cartão continua na tela
+            self.assertIsNone(car.pendentes[str(base)]["comeca"])
+            self.assertNotIn(str(base), car._timers)
+        finally:
+            P.notify = antes

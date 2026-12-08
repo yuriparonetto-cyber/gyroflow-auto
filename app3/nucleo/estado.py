@@ -32,7 +32,7 @@ PREFS_PADRAO = {
     "velocidade": "padrao",      # padrao: um vídeo por vez | rapida: dois ao mesmo tempo (usa tudo da placa de vídeo)
     "modo": "automatico",        # automatico: cartão e arrastar já estabilizam | manual: entram e esperam você exportar
     "auto_iniciar": True,        # cartão plugado: começa sozinho depois de alguns segundos
-    "segundos_auto": 6,
+    "segundos_auto": 10,
     "guardar_brutos": True,      # copia os brutos para <Projeto>/BRUTOS (dá para refazer sem o cartão)
     "codec": "H.265/HEVC",
     "bitrate_mbps": None,        # bitrate do vídeo exportado em Mbps; None = o mesmo do original
@@ -86,6 +86,8 @@ class Estado:
         self.arquivo = Path(arquivo or DADOS / "estado.json")
         d = ler_json(self.arquivo, {})
         self.prefs = mesclar(PREFS_PADRAO, d.get("prefs"))
+        if self.prefs["segundos_auto"] == 6:      # padrão antigo, curto demais para ver (nunca houve tela para mudar)
+            self.prefs["segundos_auto"] = 10
         self.padrao = completar_ajustes(d.get("padrao"))
         self.projetos = {p["id"]: p for p in d.get("projetos", [])}
         self.ativo = d.get("ativo")

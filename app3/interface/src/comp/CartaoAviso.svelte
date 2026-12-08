@@ -6,13 +6,13 @@
   import Icone from './Icone.svelte'
   let { cartao } = $props()
   const manual = $derived(app.prefs.modo === 'manual')
-  const auto = $derived(!manual && app.prefs.auto_iniciar && cartao.novos > 0)
-  const total = $derived(app.prefs.segundos_auto || 6)
+  const auto = $derived(!!cartao.comeca && cartao.novos > 0)
+  const total = $derived(cartao.segundos || 10)
   let resta = $state(0)
   $effect(() => {
     if (!auto) return
-    const fim = Date.now() + total * 1000
-    resta = total
+    const fim = cartao.comeca * 1000      // a hora certa vem do núcleo, igual à contagem grande
+    resta = Math.max(0, (fim - Date.now()) / 1000)
     const t = setInterval(() => { resta = Math.max(0, (fim - Date.now()) / 1000) }, 100)
     return () => clearInterval(t)
   })
@@ -56,7 +56,7 @@
         {manual ? 'Trazer para o projeto' : auto ? `Começar (${Math.ceil(resta)})` : 'Começar'}
       </Botao>
     </div>
-    {#if auto}<div class="contagem" style:width="{(resta / total) * 100}%"></div>{/if}
+    {#if auto}<div class="contagem" style:width="{Math.min(1, resta / total) * 100}%"></div>{/if}
   {:else}
     <div class="acoes">
       <Botao tipo="sutil" onclick={() => post('cartoes/ignorar', { id: cartao.id })}>Fechar</Botao>
