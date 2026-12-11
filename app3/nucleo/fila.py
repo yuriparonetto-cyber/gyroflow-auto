@@ -12,7 +12,7 @@ from . import gyro as G
 from . import hsp as HSP
 from . import plataforma as P
 from .base import CACHE, eventos, log
-from .estado import assinatura
+from .estado import assinatura, trechos_marcados
 from .midia import devolver_metadados, juntar, ler_info, taxa_mbps
 
 
@@ -216,10 +216,10 @@ class Fila:
             # abrem o original onde ele estiver
             src = None if usar_hsp else G.no_alcance(fonte, trabalho)[0]
             corte = aj["corte"]
-            trecho = None
-            if corte.get("in_ms") is not None and corte.get("out_ms") is not None:
-                trecho = (corte["in_ms"], corte["out_ms"])
-                log(f"{c['nome']}: corte marcado {tempo_txt(trecho[0])} → {tempo_txt(trecho[1])}.")
+            trechos = trechos_marcados(corte)        # vários cortes = um arquivo para cada
+            if trechos:
+                for a, b in trechos:
+                    log(f"{c['nome']}: corte marcado {tempo_txt(a)} → {tempo_txt(b)}.")
             elif corte.get("auto", True):
                 auto = c.get("corte_auto")
                 if not G.voo_atual(auto):   # sem análise, ou da regra antiga
@@ -235,90 +235,119 @@ class Fila:
                         auto = {}
                     self.estado.mudar(cid, corte_auto=auto)
                 if auto.get("in_ms") is not None:
-                    trecho = (auto["in_ms"], auto["out_ms"])
+                    trechos = [(auto["in_ms"], auto["out_ms"])]
                     log(f"{c['nome']}: corte automático {tempo_txt(auto['in_ms'])} → {tempo_txt(auto['out_ms'])} "
                         f"(da decolagem ao pouso).")
-            nome = fontes[0].stem + prefs["sufixo"] + ".mp4"
+            varios = len(trechos) > 1
+            if varios:
+                log(f"{c['nome']}: {len(trechos)} cortes, um arquivo para cada.")
+            antigos = [x for x in [c.get("saida"), *(c.get("saidas") or [])] if x]
+            finais = []
             self.estado.mudar(cid, persistir=False, estado="estabilizando")
             self.estado.progresso(cid, "estabilizando", 0)
             t0 = time.time()
-            # 3a. HyperSmooth Pro (GoPro Player): o corte é feito antes, sem recodificar
-            if usar_hsp:
-                entrada, dur = fonte, info["duracao"]
-                if trecho:
-                    entrada = trabalho / f"{fontes[0].stem}_{cid[:6]}.MP4"
-                    ini, fim = HSP.cortar(fonte, entrada, trecho[0], trecho[1])
-                    dur = (fim - ini) / 1000
-                    if abs(ini - trecho[0]) > 40:
-                        log(f"{c['nome']}: o corte começa em {ini / 1000:.1f} s (o ponto de corte sem recodificar "
-                            f"mais perto antes de {trecho[0] / 1000:.1f} s).")
+            for n, trecho in enumerate(trechos or [None], 1):
+                base = fontes[0].stem + prefs["sufixo"] + (f"_corte{n}" if varios else "")
+                nome = base + ".mp4"
+
+                def prog(etapa, pct, eta, n=n):
+                    """Progresso do vídeo inteiro: cada corte é uma fatia igual da barra."""
+                    k = len(trechos) or 1
+                    self.estado.progresso(cid, etapa, ((n - 1) * 100 + (pct or 0)) / k, eta or 0)
+                prog("estabilizando", 0, None)
+                # 3a. HyperSmooth Pro (GoPro Player): o corte é feito antes, sem recodificar
+                if usar_hsp:
+                    entrada, dur = fonte, info["duracao"]
+                    if trecho:
+                        entrada = trabalho / f"{fontes[0].stem}_{cid[:6]}_{n}.MP4"
+                        ini, fim = HSP.cortar(fonte, entrada, trecho[0], trecho[1])
+                        dur = (fim - ini) / 1000
+                        if abs(ini - trecho[0]) > 40:
+                            log(f"{c['nome']}: o corte começa em {ini / 1000:.1f} s (o ponto de corte sem recodificar "
+                                f"mais perto antes de {trecho[0] / 1000:.1f} s).")
+                    if cancelado():
+                        raise G.Cancelado()
+                    # o GoPro Player exporta direto na pasta do projeto (o "Diretório de saída" dele), com um nome
+                    # passageiro; na entrega o arquivo só muda de nome, sem ser copiado de novo
+                    parcial = self._pasta_entrega(c, prefs, avisar=False) / f"{base}.{cid[:6]}.parcial.mp4"
+                    parcial.parent.mkdir(parents=True, exist_ok=True)
+                    HSP.estabilizar(entrada, parcial, aj["estab"], info, dur,
+                                    progresso=lambda pct, eta: prog("estabilizando", pct, eta),
+                                    cancelado=cancelado, mbps=taxa_mbps(prefs.get("bitrate_mbps"), info.get("bitrate")))
+                    if entrada != fonte:
+                        Path(entrada).unlink(missing_ok=True)
+                # 3b. Gyroflow
+                else:
+                    p, params = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
+                    for tentativa in (1, 2):
+                        try:
+                            self._render(exe, src, p, params, info["duracao"],
+                                         progresso=lambda pct, eta: prog("estabilizando", pct, eta),
+                                         pausado=pausado, cancelado=cancelado, gpu=prefs.get("gpu"))
+                            break
+                        except G.Travou:
+                            if tentativa == 2:
+                                raise
+                            # típico depois de bloquear o Mac ou ele dormir: encerra e começa este vídeo de novo
+                            log(f"{c['nome']}: o Gyroflow travou (o Mac pode ter dormido). Começando este vídeo de novo.",
+                                "aviso")
+                            for f in trabalho.glob(fontes[0].stem + "*.tmp"):
+                                f.unlink(missing_ok=True)
+                            prog("estabilizando", 0, None)
+                out = parcial or trabalho / nome
+                if not out.exists() or out.stat().st_size < 1000:
+                    raise RuntimeError(("o GoPro Player" if usar_hsp else "o Gyroflow") + " terminou sem gerar o vídeo")
+                st = fontes[0].stat()
+                devolver_metadados(out, c["info"] or {}, fontes[0].name,
+                                   (getattr(st, "st_birthtime", st.st_mtime), st.st_mtime), prefs["codec"])
+                # 4. cor (um arquivo só)
+                if aj["cor"].get("ativa"):
+                    self.estado.mudar(cid, persistir=False, estado="aplicando_cor")
+                    prog("aplicando_cor", 0, None)
+                    com_cor = trabalho / (base + prefs["sufixo_cor"] + ".mp4")
+                    COR.aplicar(out, com_cor, c["camera"], aj["cor"],
+                                progresso=lambda pct, eta: prog("aplicando_cor", pct, eta),
+                                cancelado=cancelado, bitrate=prefs.get("bitrate_mbps"))
+                    out.unlink(missing_ok=True)
+                    out = com_cor
+                    nome = com_cor.name
+                    if n < len(trechos):
+                        self.estado.mudar(cid, persistir=False, estado="estabilizando")
+                # 5. entrega na pasta do projeto
                 if cancelado():
                     raise G.Cancelado()
-                # o GoPro Player exporta direto na pasta do projeto (o "Diretório de saída" dele), com um nome
-                # passageiro; na entrega o arquivo só muda de nome, sem ser copiado de novo
-                parcial = self._pasta_entrega(c, prefs, avisar=False) / f"{Path(nome).stem}.{cid[:6]}.parcial.mp4"
-                parcial.parent.mkdir(parents=True, exist_ok=True)
-                HSP.estabilizar(entrada, parcial, aj["estab"], info, dur,
-                                progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
-                                cancelado=cancelado, mbps=taxa_mbps(prefs.get("bitrate_mbps"), info.get("bitrate")))
-            # 3b. Gyroflow
-            else:
-                p, params = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
-                for tentativa in (1, 2):
+                pasta = self._pasta_entrega(c, prefs)
+                pasta.mkdir(parents=True, exist_ok=True)
+                with self._entrega:   # dois clipes terminando juntos não podem escolher o mesmo nome
+                    final = pasta / nome
+                    k = 1
+                    while final.exists() and str(final) not in antigos:
+                        final = pasta / f"{Path(nome).stem}_{datetime.now():%H%M%S}{'' if k == 1 else f'_{k}'}.mp4"
+                        k += 1
+                    shutil.move(str(out), str(final))
+                parcial = None
+                finais.append(str(final))
+                if varios:
+                    log(f"{c['nome']}: corte {n} de {len(trechos)} pronto → {final.name}")
+            # refeito com menos cortes que antes: os arquivos que sobraram da vez anterior vão para o Lixo
+            for x in antigos:
+                if x not in finais and Path(x).exists() and Path(x).parent == Path(finais[0]).parent:
                     try:
-                        self._render(exe, src, p, params, info["duracao"],
-                                     progresso=lambda pct, eta: self.estado.progresso(cid, "estabilizando", pct, eta),
-                                     pausado=pausado, cancelado=cancelado, gpu=prefs.get("gpu"))
-                        break
-                    except G.Travou:
-                        if tentativa == 2:
-                            raise
-                        # típico depois de bloquear o Mac ou ele dormir: encerra e começa este vídeo de novo
-                        log(f"{c['nome']}: o Gyroflow travou (o Mac pode ter dormido). Começando este vídeo de novo.",
-                            "aviso")
-                        for f in trabalho.glob(fontes[0].stem + "*.tmp"):
-                            f.unlink(missing_ok=True)
-                        self.estado.progresso(cid, "estabilizando", 0)
-            out = parcial or trabalho / nome
-            if not out.exists() or out.stat().st_size < 1000:
-                raise RuntimeError(("o GoPro Player" if usar_hsp else "o Gyroflow") + " terminou sem gerar o vídeo")
-            st = fontes[0].stat()
-            devolver_metadados(out, c["info"] or {}, fontes[0].name,
-                               (getattr(st, "st_birthtime", st.st_mtime), st.st_mtime), prefs["codec"])
+                        P.para_lixo(Path(x))
+                    except Exception:
+                        pass
             log(f"{c['nome']}: estabilizado em {time.time() - t0:.0f} s "
                 f"({'HyperSmooth Pro' if usar_hsp else aj['estab']['proporcao']}, "
                 f"uniformidade {aj['estab']['uniformidade']}).")
-            # 4. cor (um arquivo só)
-            if aj["cor"].get("ativa"):
-                self.estado.mudar(cid, persistir=False, estado="aplicando_cor")
-                self.estado.progresso(cid, "aplicando_cor", 0)
-                com_cor = trabalho / (Path(nome).stem + prefs["sufixo_cor"] + ".mp4")
-                COR.aplicar(out, com_cor, c["camera"], aj["cor"],
-                            progresso=lambda pct, eta: self.estado.progresso(cid, "aplicando_cor", pct, eta),
-                            cancelado=cancelado, bitrate=prefs.get("bitrate_mbps"))
-                out.unlink(missing_ok=True)
-                out = com_cor
-                nome = com_cor.name
-            # 5. entrega na pasta do projeto
-            if cancelado():
-                raise G.Cancelado()
-            pasta = self._pasta_entrega(c, prefs)
-            pasta.mkdir(parents=True, exist_ok=True)
-            with self._entrega:   # dois clipes terminando juntos não podem escolher o mesmo nome
-                final = pasta / nome
-                n = 1
-                while final.exists() and str(final) != c.get("saida"):
-                    final = pasta / f"{Path(nome).stem}_{datetime.now():%H%M%S}{'' if n == 1 else f'_{n}'}.mp4"
-                    n += 1
-                shutil.move(str(out), str(final))
-            self.estado.mudar(cid, estado="pronto", saida=str(final), assinatura_saida=assinatura(aj), erro=None,
-                              feito=time.time())
+            self.estado.mudar(cid, estado="pronto", saida=finais[0], saidas=finais, assinatura_saida=assinatura(aj),
+                              erro=None, feito=time.time())
             self.estado.anotar_feito(cid)
             with self._lock:
                 self._fez += 1
                 if c.get("direto"):
                     self._diretos += 1
-            log(f"{c['nome']}: pronto → {final.name}")
+            log(f"{c['nome']}: pronto → " + (f"{len(finais)} arquivos ({Path(finais[0]).name} …)" if varios
+                                             else Path(finais[0]).name))
         except (G.Cancelado, InterruptedError):
             self.estado.mudar(cid, estado="cancelado")
             log(f"{c['nome']}: cancelado.")

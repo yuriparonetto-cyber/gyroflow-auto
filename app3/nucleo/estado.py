@@ -23,7 +23,8 @@ PADRAO_ESTAB = {
     "motor": "gyroflow",       # gyroflow | hsp (HyperSmooth Pro pelo GoPro Player; só GoPro, só Mac)
 }
 PADRAO_COR = dict(LK.PADRAO, ativa=False)
-PADRAO_CORTE = {"auto": True, "in_ms": None, "out_ms": None}   # in/out à mão vencem o automático
+PADRAO_CORTE = {"auto": True, "in_ms": None, "out_ms": None,   # in/out à mão vencem o automático
+                "trechos": []}   # vários cortes: [[in_ms, out_ms], ...]; cada um sai num arquivo próprio
 PADRAO_AJUSTES = {"estab": PADRAO_ESTAB, "cor": PADRAO_COR, "corte": PADRAO_CORTE}
 
 PREFS_PADRAO = {
@@ -72,8 +73,28 @@ def assinatura(ajustes):
     estab = dict(a["estab"])
     if estab.get("motor") == "gyroflow":   # o padrão não entra na conta: vídeos prontos de antes continuam "prontos"
         estab.pop("motor")
-    chave = json.dumps({"estab": estab, "cor": cor, "corte": a["corte"]}, sort_keys=True)
+    corte = dict(a["corte"])
+    if not corte.get("trechos"):   # campo novo: vazio não conta (vídeos prontos de antes continuam "prontos")
+        corte.pop("trechos", None)
+    chave = json.dumps({"estab": estab, "cor": cor, "corte": corte}, sort_keys=True)
     return hashlib.md5(chave.encode()).hexdigest()[:12]
+
+
+def trechos_marcados(corte):
+    """Os trechos marcados à mão, em ordem de início: [(in_ms, out_ms), ...]. Vazio = nada marcado à mão (vale o
+    automático ou o vídeo todo). Um trecho só pode vir do jeito antigo (in_ms/out_ms)."""
+    corte = corte or {}
+    out = []
+    for t in corte.get("trechos") or []:
+        try:
+            a, b = float(t[0]), float(t[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b - a >= 200:
+            out.append((round(a), round(b)))
+    if not out and corte.get("in_ms") is not None and corte.get("out_ms") is not None:
+        out = [(round(corte["in_ms"]), round(corte["out_ms"]))]
+    return sorted(set(out))
 
 
 def nome_seguro(nome):

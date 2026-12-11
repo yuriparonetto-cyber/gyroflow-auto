@@ -135,7 +135,7 @@
             {#if corteAuto?.in_ms != null}
               <p class="muted num">Decolou em {tempo((corteAuto.decolou_ms ?? corteAuto.in_ms) / 1000)} e pousou em {tempo((corteAuto.pousou_ms ?? corteAuto.out_ms) / 1000)} · o vídeo vai de {tempo(corteAuto.in_ms / 1000)} a {tempo(corteAuto.out_ms / 1000)}</p>
             {/if}
-            {#if modo === 'clipe'}<p class="muted">Para marcar à mão, arraste as alças na linha do tempo do visor (ou aperte I e O).</p>{/if}
+            {#if modo === 'clipe'}<p class="muted">Para marcar à mão, arraste as alças na linha do tempo do visor (ou aperte I e O). Para vários cortes do mesmo vídeo, use "+ Corte" (ou N): cada corte sai num arquivo.</p>{/if}
           {/if}
         </div>
       {/key}

@@ -23,9 +23,17 @@
   const corte = $derived(clipe.ajustes?.corte || {})
   // recorte automático (o núcleo apaga e recalcula os feitos com uma regra antiga)
   const autoOk = $derived(corte.auto && clipe.corte_auto?.in_ms != null)
-  const inMs = $derived(corte.in_ms ?? (autoOk ? clipe.corte_auto.in_ms : 0))
-  const outMs = $derived(corte.out_ms ?? (autoOk ? clipe.corte_auto.out_ms : dur))
-  const marcado = $derived(corte.in_ms != null)
+  // cortes marcados à mão: cada um sai num arquivo (o jeito antigo, um in/out só, vira o corte 1)
+  const salvos = $derived(corte.trechos?.length ? corte.trechos.map((t) => [t[0], t[1]]).sort((a, b) => a[0] - b[0])
+    : corte.in_ms != null && corte.out_ms != null ? [[corte.in_ms, corte.out_ms]] : [])
+  let editando = $state(null)      // cópia local enquanto arrasta (salva ao soltar)
+  const trechos = $derived(editando ?? salvos)
+  const marcado = $derived(trechos.length > 0)
+  let sel = $state(0)              // corte escolhido (I, O e as alças agem nele)
+  const selOk = $derived(Math.min(sel, Math.max(0, trechos.length - 1)))
+  // sem corte à mão: o trecho único é o automático (decolagem e pouso) ou o vídeo todo
+  const inMs = $derived(marcado ? trechos[selOk][0] : autoOk ? clipe.corte_auto.in_ms : 0)
+  const outMs = $derived(marcado ? trechos[selOk][1] : autoOk ? clipe.corte_auto.out_ms : dur)
   const corAtiva = $derived(!!clipe.ajustes?.cor?.ativa)
 
   // a caixa da prévia tem o formato da saída (9:16 em pé, 1:1…) e cresce até onde a janela deixa
@@ -223,49 +231,107 @@
   }
   onDestroy(() => parar())
 
-  // ---- linha do tempo (início / fim arrastáveis; salvam sozinhos)
+  // ---- linha do tempo: um ou mais cortes, cada um com início e fim arrastáveis (salvam sozinhos)
   let trilho = $state()
-  let arrastando = $state(null)
+  let arrastando = $state(null)    // {tipo: 'agulha' | 'in' | 'out', i}
+  const MIN = 500                  // corte mais curto: meio segundo
   const xDe = (ms) => (dur ? (ms / dur) * 100 : 0)
   function msDe(e) {
     const r = trilho.getBoundingClientRect()
     return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur
   }
+  // os cortes como aparecem: os marcados ou, sem nenhum, o único automático / vídeo todo
+  const faixas = $derived(marcado ? trechos : [[inMs, outMs]])
   function aperta(e) {
     const ms = msDe(e)
     const r = trilho.getBoundingClientRect()
-    const perto = (v) => Math.abs((v / dur) * r.width - (e.clientX - r.left)) < 10
-    arrastando = perto(inMs) ? 'in' : perto(outMs) ? 'out' : 'agulha'
+    const px = (v) => (v / dur) * r.width
+    const x = e.clientX - r.left
+    // alça mais perto (até 10 px); com duas empatadas, a do corte escolhido ganha
+    let alvo = null, melhor = 11
+    faixas.forEach(([a, b], i) => {
+      for (const [tipo, v] of [['in', a], ['out', b]]) {
+        const d = Math.abs(px(v) - x) - (i === selOk ? 0.5 : 0)
+        if (d < melhor) { melhor = d; alvo = { tipo, i } }
+      }
+    })
+    if (!alvo) {
+      const dentro = faixas.findIndex(([a, b]) => ms >= a && ms <= b)
+      if (marcado && dentro >= 0) sel = dentro
+      alvo = { tipo: 'agulha' }
+    } else if (marcado) sel = alvo.i
+    arrastando = alvo
     trilho.setPointerCapture(e.pointerId)
     mexe(e, ms)
   }
-  let novoIn = $state(null), novoOut = $state(null)
   function mexe(e, ms = msDe(e)) {
     if (!arrastando) return
-    if (arrastando === 'agulha') ir(ms)
-    else if (arrastando === 'in') { novoIn = Math.min(ms, (novoOut ?? outMs) - 500); ir(novoIn) }
-    else { novoOut = Math.max(ms, (novoIn ?? inMs) + 500); ir(novoOut) }
+    if (arrastando.tipo === 'agulha') return ir(ms)
+    const lista = (editando ?? faixas).map((t) => [...t])
+    const t = lista[arrastando.i]
+    if (arrastando.tipo === 'in') t[0] = Math.max(0, Math.min(ms, t[1] - MIN))
+    else t[1] = Math.min(dur, Math.max(ms, t[0] + MIN))
+    editando = lista
+    ir(arrastando.tipo === 'in' ? t[0] : t[1])
   }
   function solta() {
-    if ((arrastando === 'in' || arrastando === 'out') && (novoIn != null || novoOut != null)) {
-      marcar(novoIn ?? inMs, novoOut ?? outMs)
+    if (arrastando && arrastando.tipo !== 'agulha' && editando) {
+      const t = editando[arrastando.i]
+      salvar(editando, t)
+      if (editando.length === 1) toast(`Trecho marcado: ${tempo(t[0] / 1000)} → ${tempo(t[1] / 1000)} (salvo)`, 'ok', null, 3)
     }
-    arrastando = null; novoIn = novoOut = null
+    arrastando = null
+  }
+  // grava em ordem de início (é a ordem dos arquivos: _corte1, _corte2…) e continua com o mesmo corte escolhido
+  function salvar(lista, escolhido = null) {
+    const ord = lista.map((t) => [Math.round(t[0]), Math.round(t[1])]).sort((a, b) => a[0] - b[0])
+    if (escolhido) sel = Math.max(0, ord.findIndex((t) => t[0] === Math.round(escolhido[0]) && t[1] === Math.round(escolhido[1])))
+    editando = ord
+    return post('clipes/ajustar', { id: clipe.id, ajustes: { corte: { trechos: ord, in_ms: null, out_ms: null } } })
+      .finally(() => { editando = null })
   }
   function marcar(a, b) {
-    post('clipes/ajustar', { id: clipe.id, ajustes: { corte: { in_ms: Math.round(a), out_ms: Math.round(b) } } })
-      .then(() => toast(`Trecho marcado: ${tempo(a / 1000)} → ${tempo(b / 1000)} (salvo)`, 'ok', null, 3))
+    const lista = marcado ? trechos.map((t) => [...t]) : []
+    const t = [Math.max(0, a), Math.min(dur, b)]
+    if (lista.length) lista[selOk] = t
+    else lista.push(t)
+    salvar(lista, t).then(() => toast(`Corte ${lista.length > 1 ? (sel + 1) + ' ' : ''}marcado: ${tempo(t[0] / 1000)} → ${tempo(t[1] / 1000)} (salvo)`, 'ok', null, 3))
+  }
+  // novo corte começando na agulha (5 s, ou até o próximo corte). Se a agulha está dentro de um corte, ele
+  // termina ali e o novo continua dali: os cortes saem um depois do outro, sem repetir pedaço
+  function novoCorte() {
+    if (!dur) return
+    let a = Math.min(pos, Math.max(0, dur - MIN))
+    const lista = marcado ? trechos.map((t) => [...t]) : []
+    for (const t of lista) if (a >= t[0] + MIN && a < t[1]) t[1] = a
+    const depois = lista.filter((t) => t[0] > a + MIN).map((t) => t[0])
+    let b = Math.min(dur, a + 5000, ...depois)
+    if (b - a < MIN) { a = Math.max(0, dur - 5000); b = dur }
+    lista.push([a, b])
+    salvar(lista, [a, b]).then(() => toast(`Corte ${sel + 1} criado em ${tempo(a / 1000)}. Arraste as alças ou use I e O.`, 'ok', null, 3))
+    ir(a)
+  }
+  function tirarCorte(i) {
+    const lista = trechos.filter((_, k) => k !== i)
+    if (sel >= i && sel > 0) sel--
+    salvar(lista)
   }
   function limparCorte() {
-    post('clipes/ajustar', { id: clipe.id, ajustes: { corte: { in_ms: null, out_ms: null } } })
+    sel = 0
+    post('clipes/ajustar', { id: clipe.id, ajustes: { corte: { trechos: [], in_ms: null, out_ms: null } } })
+  }
+  function escolher(i) {
+    sel = i
+    ir(trechos[i][0])
   }
 
   function tecla(e) {
     if (e.target.closest?.('input, textarea') || e.altKey || e.metaKey) return
     const passo = 1000 / fps
     if (e.code === 'Space') { e.preventDefault(); tocar() }
-    else if (e.key === 'i' || e.key === 'I') marcar(pos, Math.max(pos + 500, outMs))
-    else if (e.key === 'o' || e.key === 'O') marcar(Math.min(inMs, pos - 500), pos)
+    else if (e.key === 'i' || e.key === 'I') marcar(pos, Math.max(pos + MIN, outMs))
+    else if (e.key === 'o' || e.key === 'O') marcar(Math.min(inMs, pos - MIN), pos)
+    else if (e.key === 'n' || e.key === 'N') novoCorte()
     else if (e.key === 'ArrowLeft') { e.preventDefault(); ir(pos - (e.shiftKey ? 1000 : passo)) }
     else if (e.key === 'ArrowRight') { e.preventDefault(); ir(pos + (e.shiftKey ? 1000 : passo)) }
     else if (e.key === 'Home') ir(inMs)
@@ -300,20 +366,41 @@
   <span class="num t">{tempo(pos / 1000)} <span class="dim">/ {tempo(dur / 1000)}</span></span>
   <div class="trilho" bind:this={trilho} onpointerdown={aperta} onpointermove={mexe} onpointerup={solta} role="slider"
     aria-valuenow={pos} tabindex="-1">
-    <div class="fora" style:left="0" style:width="{xDe(novoIn ?? inMs)}%"></div>
-    <div class="fora" style:left="{xDe(novoOut ?? outMs)}%" style:right="0"></div>
-    <div class="trecho" class:marcado style:left="{xDe(novoIn ?? inMs)}%" style:width="{xDe((novoOut ?? outMs) - (novoIn ?? inMs))}%"></div>
-    <div class="alca" style:left="{xDe(novoIn ?? inMs)}%" title="Início (I)"><i></i></div>
-    <div class="alca fim" style:left="{xDe(novoOut ?? outMs)}%" title="Fim (O)"><i></i></div>
+    {#each faixas as [a, b], i}
+      <div class="trecho" class:marcado class:sel={marcado && i === selOk} style:left="{xDe(a)}%" style:width="{xDe(b - a)}%">
+        {#if marcado && trechos.length > 1}<span class="num-corte">{i + 1}</span>{/if}
+      </div>
+    {/each}
+    {#each faixas as [a, b], i}
+      {@const ativo = !marcado || i === selOk}
+      <div class="alca" class:apagada={!ativo} style:left="{xDe(a)}%" title="Início (I)"><i></i></div>
+      <div class="alca fim" class:apagada={!ativo} style:left="{xDe(b)}%" title="Fim (O)"><i></i></div>
+    {/each}
     <div class="agulha" style:left="{xDe(pos)}%"></div>
   </div>
+  <button class="mini mais" onclick={novoCorte} disabled={!dur} title="Novo corte começando na agulha (N). Cada corte sai num arquivo.">
+    <Icone nome="mais" tam={13} /> Corte
+  </button>
   <button class="mini" class:on={antes} onclick={() => { antes = !antes; desenhar() }} title="Ver o original">Antes</button>
 </div>
+{#if trechos.length > 1}
+  <div class="cortes">
+    {#each trechos as [a, b], i}
+      <div class="chip" class:sel={i === selOk}>
+        <button class="ir" onclick={() => escolher(i)} title="Ir para o corte {i + 1}">
+          <b>{i + 1}</b><span class="num">{tempo(a / 1000)} → {tempo(b / 1000)}</span><span class="dim num">{tempo((b - a) / 1000)}</span>
+        </button>
+        <button class="tira" onclick={() => tirarCorte(i)} title="Tirar o corte {i + 1}" aria-label="Tirar o corte {i + 1}"><Icone nome="x" tam={12} /></button>
+      </div>
+    {/each}
+  </div>
+{/if}
 <div class="legenda dim">
-  {#if marcado}Trecho marcado: {tempo(inMs / 1000)} → {tempo(outMs / 1000)} · <button class="link" onclick={limparCorte}>usar o vídeo todo</button>
-  {:else if autoOk}Sem decolagem e pouso: decolou em {tempo(clipe.corte_auto.decolou_ms / 1000)}, pousou em {tempo(clipe.corte_auto.pousou_ms / 1000)}. Arraste as alças para mudar.
+  {#if trechos.length > 1}{trechos.length} cortes, um arquivo para cada (I e O mexem no corte escolhido; N cria outro) · <button class="link" onclick={limparCorte}>usar o vídeo todo</button>
+  {:else if marcado}Trecho marcado: {tempo(inMs / 1000)} → {tempo(outMs / 1000)} · <button class="link" onclick={novoCorte}>+ outro corte</button> · <button class="link" onclick={limparCorte}>usar o vídeo todo</button>
+  {:else if autoOk}Sem decolagem e pouso: decolou em {tempo(clipe.corte_auto.decolou_ms / 1000)}, pousou em {tempo(clipe.corte_auto.pousou_ms / 1000)}. Arraste as alças para mudar, ou + Corte para vários.
   {:else if corte.auto && clipe.corte_auto == null}Procurando a decolagem e o pouso…
-  {:else}Arraste as alças (ou I e O) para escolher o trecho. Espaço toca.{/if}
+  {:else}Arraste as alças (ou I e O) para escolher o trecho, ou + Corte (N) para vários. Espaço toca.{/if}
 </div>
 
 <style>
@@ -340,7 +427,23 @@
   .fora { position: absolute; top: 13px; height: 8px; background: rgba(0, 0, 0, .35); border-radius: 99px; }
   .trecho { position: absolute; top: 13px; height: 8px; border-radius: 99px; background: linear-gradient(90deg, rgba(139, 92, 246, .55), rgba(34, 211, 238, .55));
     transition: left var(--medio) var(--suave), width var(--medio) var(--suave); }
-  .trecho.marcado { background: var(--grad); }
+  .trecho.marcado { background: linear-gradient(90deg, rgba(139, 92, 246, .6), rgba(34, 211, 238, .6)); }
+  .trecho.marcado.sel { background: var(--grad); box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .55), 0 0 14px rgba(34, 211, 238, .35); }
+  .num-corte { position: absolute; left: 50%; top: -15px; transform: translateX(-50%); font-size: 10px; font-weight: 800; color: var(--muted);
+    pointer-events: none; }
+  .trecho.sel .num-corte { color: var(--texto); }
+  .alca.apagada { opacity: .55; transform: scale(.82); }
+  .mais { display: inline-flex; align-items: center; gap: 5px; color: var(--texto); }
+  .mais:disabled { opacity: .4; }
+  .cortes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { display: flex; align-items: center; border-radius: 99px; border: 1px solid var(--linha2); background: var(--surf2);
+    transition: border-color var(--rapido), background var(--rapido); }
+  .chip.sel { border-color: var(--ciano); background: var(--surf3); }
+  .chip button { background: none; border: 0; color: var(--texto); display: flex; align-items: center; }
+  .ir { gap: 7px; padding: 4px 4px 4px 10px; font-size: 12px; }
+  .ir b { font-size: 11px; width: 16px; height: 16px; border-radius: 50%; background: var(--grad); display: grid; place-items: center; }
+  .tira { padding: 5px 8px 5px 4px; color: var(--muted) !important; }
+  .tira:hover { color: var(--erro) !important; }
   .alca { position: absolute; top: 5px; width: 12px; height: 24px; margin-left: -6px; border-radius: 4px; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .5);
     transition: left var(--medio) var(--suave), transform var(--rapido) var(--mola); display: grid; place-items: center; }
   .alca i { width: 2px; height: 10px; background: var(--violeta); border-radius: 1px; }

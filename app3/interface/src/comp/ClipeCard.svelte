@@ -28,6 +28,7 @@
     <span class="dur num">{tempo(clipe.info?.duracao)}</span>
     {#if aj.estab?.proporcao && aj.estab.proporcao !== 'original'}<span class="prop">{aj.estab.proporcao}</span>{/if}
     {#if aj.cor?.ativa}<span class="cor">COR</span>{/if}
+    {#if aj.corte?.trechos?.length > 1}<span class="cortes" title="Sai em {aj.corte.trechos.length} arquivos">{aj.corte.trechos.length} cortes</span>{/if}
   </div>
   <div class="corpo">
     <div class="nome" title={clipe.nome}>{clipe.nome}</div>
@@ -64,11 +65,12 @@
     box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 8px 24px -8px #000;
     transition: width 360ms var(--suave), height 360ms var(--suave); }
   @keyframes aparece { from { opacity: 0; } }
-  .dur, .prop, .cor { z-index: 1; position: absolute; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+  .dur, .prop, .cor, .cortes { z-index: 1; position: absolute; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
     background: rgba(0, 0, 0, .55); backdrop-filter: blur(6px); color: var(--texto); }
   .dur { right: 8px; bottom: 8px; }
   .prop { left: 8px; bottom: 8px; color: var(--ciano); }
   .cor { left: 8px; top: 8px; color: #fff; background: var(--grad); }
+  .cortes { right: 8px; top: 8px; color: var(--texto); }
   .corpo { padding: 10px 12px 12px; }
   .nome { font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; }
   .linha { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

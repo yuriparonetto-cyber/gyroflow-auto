@@ -9,7 +9,7 @@ from .estado import ARQ_PROJETO
 
 def _do_app(c, projeto):
     """Arquivos que o app criou para este clipe."""
-    out = [Path(c["saida"])] if c.get("saida") else []
+    out = [Path(x) for x in dict.fromkeys([c.get("saida"), *(c.get("saidas") or [])]) if x]
     if projeto:
         pasta = Path(projeto["pasta"]) / "BRUTOS"
         # vídeo que já morava nessa pasta e foi arrastado é original da pessoa, não cópia do app
@@ -20,7 +20,7 @@ def _do_app(c, projeto):
 def _em_uso(estado):
     usados = set()
     for c in estado.foto()["clipes"]:
-        usados.update(str(x) for x in [c.get("saida"), *(c.get("brutos") or []), *(c.get("partes") or [])] if x)
+        usados.update(str(x) for x in [c.get("saida"), *(c.get("saidas") or []), *(c.get("brutos") or []), *(c.get("partes") or [])] if x)
     return usados
 
 

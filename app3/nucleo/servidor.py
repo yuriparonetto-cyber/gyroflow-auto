@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import plataforma as P
 from .base import CACHE, DADOS, HISTORICO, eventos
 
-VERSAO = "3.4.2"
+VERSAO = "3.5.0"
 
 
 class Servidor:

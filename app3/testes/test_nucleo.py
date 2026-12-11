@@ -142,6 +142,66 @@ class TesteEstadoEFila(unittest.TestCase):
         self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
         self.assertEqual(render.presets[-1]["trim_ranges_ms"], [[200.0, 1500.0]])
 
+    def test_varios_cortes_saem_em_arquivos_separados(self):
+        render = RenderFalso()
+        fila = Fila(self.estado, renderizar=render)
+        cid = self.novo_clipe()
+        # marcados fora de ordem: saem numerados pela ordem no vídeo
+        self.estado.ajustar_clipe(cid, {"corte": {"trechos": [[1200, 1800], [100, 600], [600, 1100]]}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        self.assertEqual([p["trim_ranges_ms"] for p in render.presets],
+                         [[[100.0, 600.0]], [[600.0, 1100.0]], [[1200.0, 1800.0]]])
+        c = self.estado.clipe(cid)
+        self.assertEqual([Path(x).name for x in c["saidas"]],
+                         [f"GX010001_stabilized_corte{n}.mp4" for n in (1, 2, 3)])
+        self.assertTrue(all(Path(x).exists() for x in c["saidas"]))
+        self.assertEqual(c["saida"], c["saidas"][0])
+
+    def test_refazer_com_menos_cortes_tira_os_que_sobraram(self):
+        lixo = []
+        antes = P.para_lixo
+        P.para_lixo = lambda f: (lixo.append(Path(f).name), Path(f).unlink())
+        try:
+            fila = Fila(self.estado, renderizar=RenderFalso())
+            cid = self.novo_clipe()
+            self.estado.ajustar_clipe(cid, {"corte": {"trechos": [[100, 600], [700, 1200], [1300, 1800]]}})
+            fila.enfileirar(cid)
+            self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+            self.estado.ajustar_clipe(cid, {"corte": {"trechos": [[100, 600], [700, 1200]]}})
+            self.assertEqual(self.estado.clipe(cid)["estado"], "desatualizado")
+            fila.enfileirar(cid)
+            self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+            c = self.estado.clipe(cid)
+            self.assertEqual([Path(x).name for x in c["saidas"]],
+                             ["GX010001_stabilized_corte1.mp4", "GX010001_stabilized_corte2.mp4"])
+            self.assertEqual(lixo, ["GX010001_stabilized_corte3.mp4"])
+            pasta = Path(c["saida"]).parent
+            self.assertEqual(sorted(f.name for f in pasta.glob("*.mp4")),
+                             ["GX010001_stabilized_corte1.mp4", "GX010001_stabilized_corte2.mp4"])   # sem cópia com hora
+        finally:
+            P.para_lixo = antes
+
+    def test_um_trecho_continua_com_o_nome_de_sempre(self):
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        cid = self.novo_clipe()
+        self.estado.ajustar_clipe(cid, {"corte": {"trechos": [[200, 1500]]}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"))
+        self.assertEqual(Path(self.estado.clipe(cid)["saida"]).name, "GX010001_stabilized.mp4")
+
+    def test_trechos_marcados(self):
+        from nucleo.estado import trechos_marcados
+        self.assertEqual(trechos_marcados({"trechos": [[900, 1500], [0, 400.4], [10, 100]]}),
+                         [(0, 400), (900, 1500)])                   # curto demais (< 0,2 s) fica de fora
+        self.assertEqual(trechos_marcados({"in_ms": 5, "out_ms": 900, "trechos": []}), [(5, 900)])   # jeito antigo
+        self.assertEqual(trechos_marcados({"auto": True, "in_ms": None, "out_ms": None}), [])
+
+    def test_excluir_leva_todos_os_cortes(self):
+        from nucleo import excluir
+        c = {"saida": "/x/a_corte1.mp4", "saidas": ["/x/a_corte1.mp4", "/x/a_corte2.mp4"], "brutos": [], "partes": []}
+        self.assertEqual([p.name for p in excluir._do_app(c, None)], ["a_corte1.mp4", "a_corte2.mp4"])
+
     def test_cancelar_no_meio(self):
         fila = Fila(self.estado, renderizar=RenderFalso(segundos=5))
         cid = self.novo_clipe()
@@ -540,6 +600,19 @@ class TesteHyperSmoothPro(unittest.TestCase):
         self.assertNotEqual(entrada, "GX010002.MP4")                 # o Player recebe o pedaço, nunca o clipe todo
         self.assertEqual((estab["uniformidade"], dur), (1, 1.5))
         self.assertTrue(Path(self.estado.clipe(cid)["saida"]).exists())
+
+    def test_gopro_com_varios_cortes_vai_cada_pedaco_para_o_player(self):
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        cid = self.clipe("GoPro", {"estab": {"motor": "hsp"}, "corte": {"auto": False, "trechos": [[1000, 1800], [100, 700]]}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        cortes = [x for x in self.chamadas if x[0] == "cortar"]
+        self.assertEqual([x[2:] for x in cortes], [(100, 700), (1000, 1800)])
+        self.assertEqual(len([x for x in self.chamadas if x[0] == "estabilizar"]), 2)
+        saidas = self.estado.clipe(cid)["saidas"]
+        self.assertEqual([Path(x).name for x in saidas], ["GX010002_stabilized_corte1.mp4", "GX010002_stabilized_corte2.mp4"])
+        self.assertTrue(all(Path(x).exists() for x in saidas))
+        self.assertEqual(list(Path(saidas[0]).parent.glob("*.parcial.mp4")), [])
 
     def test_gopro_sem_corte_vai_o_original(self):
         fila = Fila(self.estado, renderizar=RenderFalso())
