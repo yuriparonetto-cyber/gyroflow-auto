@@ -236,6 +236,16 @@ def _selo(src: Path, tirar=False):
 
 def lente(exe, src_no_alcance: Path, p: dict):
     """Perfil da lente que o Gyroflow usa para este vídeo (para a prévia ficar igual)."""
+    d = projeto_lente(exe, src_no_alcance, p)
+    cal = d.get("calibration_data") or {}
+    return {"perfil": PV.lente_do_projeto(d), "leitura_ms": (d.get("stabilization") or {}).get("frame_readout_time")
+            or cal.get("frame_readout_time"), "fps": (d.get("video_info") or {}).get("fps")}
+
+
+def projeto_lente(exe, src_no_alcance: Path, p: dict, timeout=300):
+    """O projeto .gyroflow que o Gyroflow monta para este vídeo (lente, leitura do sensor). O arquivo passageiro
+    fica na pasta de trabalho do app, nunca no cartão; vazio ({}) se o Gyroflow não gerou nada."""
+    src_no_alcance = Path(src_no_alcance)
     nome = src_no_alcance.stem + f".perfil{uuid.uuid4().hex[:10]}"
     q = json.loads(json.dumps(p))
     pasta = _rascunho(src_no_alcance)
@@ -246,11 +256,8 @@ def lente(exe, src_no_alcance: Path, p: dict):
     limpar = not _dentro(src_no_alcance) and not _selo(src_no_alcance)   # lendo do cartão: não deixa rastro nele
     try:
         subprocess.run([exe, str(src_no_alcance), "--preset", json.dumps(q), "--export-project", "1"],
-                       capture_output=True, timeout=300, **P.escondido())
-        d = PV.carregar_projeto(proj if proj.exists() or not ao_lado.exists() else ao_lado)
-        cal = d.get("calibration_data") or {}
-        return {"perfil": PV.lente_do_projeto(d), "leitura_ms": (d.get("stabilization") or {}).get("frame_readout_time")
-                or cal.get("frame_readout_time"), "fps": (d.get("video_info") or {}).get("fps")}
+                       capture_output=True, timeout=timeout, **P.escondido())
+        return PV.carregar_projeto(proj if proj.exists() or not ao_lado.exists() else ao_lado)
     finally:
         proj.unlink(missing_ok=True)
         if ao_lado != proj:

@@ -92,6 +92,40 @@ class TesteMedidas(unittest.TestCase):
                          [["GX010123.MP4", "GX020123.MP4"], ["GX010124.MP4"]])
 
 
+class TestePerfilDaLente(unittest.TestCase):
+    """O erro do cartão: a prévia pedia o perfil da lente junto do vídeo (no cartão) e o arquivo não existia."""
+
+    def test_prevista_nao_escreve_no_cartao(self):
+        import json as _j
+        import stat
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        cartao = base / "SD_Card" / "DCIM" / "100GOPRO"
+        cartao.mkdir(parents=True)
+        video = cartao / "GX010001.MP4"
+        video.write_bytes(b"x" * 100)
+        py = base / "gyroflow_falso.py"
+        exe = base / "gyroflow_falso"
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n')
+        # faz o papel do Gyroflow: grava o projeto na pasta de saída do preset
+        py.write_text("import json, sys, urllib.parse\n"
+                       "q = json.loads(sys.argv[3])\n"
+                       "pasta = urllib.parse.unquote(q['output']['output_folder'].replace('file://', ''))\n"
+                       "nome = q['output']['output_filename'].rsplit('.', 1)[0]\n"
+                       "open(pasta.rstrip('/') + '/' + nome + '.gyroflow', 'w').write(json.dumps("
+                       "{'calibration_data': {'fisheye_params': {'camera_matrix': [[1000, 0, 960], [0, 1000, 540], [0, 0, 1]],"
+                       " 'distortion_coeffs': [0.01, 0.0, 0.0, 0.0]}, 'calib_dimension': {'w': 1920, 'h': 1080}}}))\n")
+        exe.chmod(0o755)
+        cartao.chmod(stat.S_IRUSR | stat.S_IXUSR)   # cartão só de leitura
+        try:
+            from nucleo.visor import Visor
+            p = {"output": {"output_folder": "", "output_filename": "x.mp4"}}
+            tab = Visor._lente(None, str(exe), video, p)
+            self.assertTrue(tab)
+            self.assertEqual(sorted(f.name for f in cartao.iterdir()), ["GX010001.MP4"])   # nada ficou no cartão
+        finally:
+            cartao.chmod(stat.S_IRWXU)
+
+
 class TesteEstadoEFila(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp(dir=TMP))

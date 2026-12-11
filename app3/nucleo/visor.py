@@ -210,17 +210,8 @@ class Visor:
 
     def _lente(self, exe, src, p):
         """Perfil da lente como tabela: para cada ângulo (0..θmax), o raio na imagem em pixels da fonte."""
-        nome = f"perfil{uuid.uuid4().hex[:6]}"
-        q = json.loads(json.dumps(p))
-        q["output"]["output_folder"] = P.output_folder_url(src.parent)
-        q["output"]["output_filename"] = nome + ".mp4"
-        proj = src.parent / (nome + ".gyroflow")
-        try:
-            subprocess.run([exe, str(src), "--preset", json.dumps(q), "--export-project", "1"], capture_output=True,
-                           timeout=120, **P.escondido())
-            d = json.loads(proj.read_text(encoding="utf-8"))
-        finally:
-            proj.unlink(missing_ok=True)
+        # o arquivo passageiro vai para a pasta de trabalho do app: gravar junto do vídeo falhava no cartão
+        d = G.projeto_lente(exe, src, p, timeout=120)
         cal = d.get("calibration_data") or {}
         fp = cal.get("fisheye_params") or {}
         K, D = fp.get("camera_matrix"), fp.get("distortion_coeffs") or []
