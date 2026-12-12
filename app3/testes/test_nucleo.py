@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="gfa3_teste_"))
+APP3 = Path(__file__).resolve().parent.parent
 os.environ["GFA3_DADOS"] = str(TMP / "dados")
 os.environ["GFA3_CACHE"] = str(TMP / "cache")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -92,6 +93,27 @@ class TesteMedidas(unittest.TestCase):
                          [["GX010123.MP4", "GX020123.MP4"], ["GX010124.MP4"]])
 
 
+class TesteSombras(unittest.TestCase):
+    def test_sombras_mexem_so_no_escuro(self):
+        from nucleo import look as LK
+        cinza = lambda sh, v: LK.tela([v, v, v], LK.completar({"sombras": sh, "look": ""}))[0]
+        self.assertEqual(cinza(100, 0.0), 0.0)                       # preto puro fica preto
+        self.assertGreater(cinza(100, 0.15), cinza(0, 0.15) + 0.03)  # escuro clareia
+        self.assertLess(cinza(-100, 0.15), cinza(0, 0.15) - 0.02)    # ou escurece
+        self.assertAlmostEqual(cinza(100, 0.8), 0.8, places=3)       # altas não mudam
+        tons = [cinza(100, v / 20) for v in range(21)]
+        self.assertEqual(tons, sorted(tons))                         # sem inverter a ordem dos tons
+        r, g, b = LK.tela([0.3, 0.15, 0.1], LK.completar({"sombras": 80, "look": ""}))
+        self.assertAlmostEqual(r / g, 2.0, places=2)                 # a cor (proporção) não muda
+
+    def test_campo_novo_nao_deixa_video_desatualizado(self):
+        from nucleo.estado import assinatura, completar_ajustes
+        antes = completar_ajustes({"cor": {"ativa": True, "exposicao": 0.5}})
+        antes["cor"].pop("sombras")
+        self.assertEqual(assinatura(antes), assinatura({"cor": {"ativa": True, "exposicao": 0.5}}))
+        self.assertNotEqual(assinatura({"cor": {"ativa": True, "sombras": 30}}), assinatura({"cor": {"ativa": True}}))
+
+
 class TestePerfilDaLente(unittest.TestCase):
     """O erro do cartão: a prévia pedia o perfil da lente junto do vídeo (no cartão) e o arquivo não existia."""
 
@@ -124,6 +146,83 @@ class TestePerfilDaLente(unittest.TestCase):
             self.assertEqual(sorted(f.name for f in cartao.iterdir()), ["GX010001.MP4"])   # nada ficou no cartão
         finally:
             cartao.chmod(stat.S_IRWXU)
+
+
+class TestePreviaExata(unittest.TestCase):
+    """Parou a agulha: o próprio Gyroflow renderiza aquele quadro (igual ao vídeo final) e ele fica guardado."""
+
+    def test_quadro_exato_pede_o_quadro_certo_e_guarda(self):
+        import threading as _t
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        video = video_teste(base / "GX010001.MP4")
+        py, exe, cont = base / "g.py", base / "g", base / "chamadas.txt"
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n')
+        # faz o papel do Gyroflow: anota o começo pedido e grava um PNG na pasta de saída
+        py.write_text("import json, sys, urllib.parse\n"
+                      "q = json.loads(sys.argv[3])\n"
+                      f"open({str(cont)!r}, 'a').write(str(q['output'].get('trim_start', q.get('trim_start'))) + '\\n')\n"
+                      "pasta = urllib.parse.unquote(q['output']['output_folder'].replace('file://', ''))\n"
+                      "open(pasta.rstrip('/') + '/q_00001.png', 'wb').write(b'PNG')\n")
+        exe.chmod(0o755)
+        estado = Estado(base / "estado.json")
+        proj = estado.criar_projeto("T")
+        c = estado.adicionar_clipe(proj["id"], "GoPro", [video], ler_info(video))
+        estado.mudar(c["id"], brutos=[str(video)])
+        from nucleo.visor import Visor
+        v = Visor.__new__(Visor)
+        v.estado, v._exato_lock, v._exato_proc, v._exato_vez = estado, _t.Lock(), None, 0
+        v._exe = lambda: str(exe)
+        r = v.exato(c["id"], 1000, 720)
+        self.assertEqual(r["n"], round(ler_info(video)["fps"]))
+        self.assertTrue(Path(r["arquivo"]).exists())
+        r2 = v.exato(c["id"], 1000, 720)            # de novo: vem guardado, sem chamar o Gyroflow
+        self.assertEqual(r2["arquivo"], r["arquivo"])
+        self.assertEqual(len(cont.read_text().splitlines()), 1)
+        estado.ajustar_clipe(c["id"], {"estab": {"uniformidade": 10}})   # mudou o ajuste: renderiza de novo
+        self.assertNotEqual(v.exato(c["id"], 1000, 720)["arquivo"], r["arquivo"])
+
+
+class TesteAppDeTeste(unittest.TestCase):
+    def test_copia_de_teste_usa_pasta_propria(self):
+        env = {k: x for k, x in os.environ.items() if not k.startswith("GFA3_")}
+        cmd = [sys.executable, "-c", "from nucleo import base; print(base.DADOS); print(base.CACHE)"]
+        normal = subprocess.run(cmd, capture_output=True, text=True, cwd=APP3, env=env).stdout.splitlines()
+        teste = subprocess.run(cmd, capture_output=True, text=True, cwd=APP3, env={**env, "GFA3_TESTE": "1"}).stdout.splitlines()
+        self.assertTrue(normal[0].endswith("v3"))
+        self.assertTrue(teste[0].endswith("teste"))
+        self.assertNotEqual(normal[1], teste[1])
+
+
+class TesteMotoresEPredefinicoes(unittest.TestCase):
+    def test_cada_motor_lembra_os_seus_ajustes(self):
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        e = Estado(base / "estado.json")
+        e.ajustar_padrao({"estab": {"uniformidade": 80, "proporcao": "9:16"}})
+        e.ajustar_padrao({"estab": {"motor": "hsp"}})              # HSP ainda não tinha nada: vem o padrão
+        self.assertEqual(e.padrao["estab"]["uniformidade"], 60)
+        self.assertEqual(e.padrao["estab"]["motor"], "hsp")
+        e.ajustar_padrao({"estab": {"uniformidade": 10}})
+        e.ajustar_padrao({"estab": {"motor": "gyroflow"}})         # volta o que estava no Gyroflow
+        self.assertEqual((e.padrao["estab"]["uniformidade"], e.padrao["estab"]["proporcao"]), (80, "9:16"))
+        e.ajustar_padrao({"estab": {"motor": "hsp"}})              # e o HSP lembra o dele
+        self.assertEqual(e.padrao["estab"]["uniformidade"], 10)
+        de_novo = Estado(base / "estado.json")                     # fica salvo
+        self.assertEqual(de_novo.motores["gyroflow"]["uniformidade"], 80)
+        self.assertEqual(de_novo.motores["hsp"]["uniformidade"], 10)
+
+    def test_predefinicoes_por_motor(self):
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        e = Estado(base / "estado.json")
+        e.salvar_predef("FPV", "gyroflow", {"uniformidade": 90, "motor": "hsp", "lixo": 1})
+        e.salvar_predef("FPV", "hsp", {"uniformidade": 5})
+        e.salvar_predef("fpv", "gyroflow", {"uniformidade": 70})   # mesmo nome no mesmo motor: atualiza
+        self.assertEqual(len(e.predef), 2)
+        g = next(x for x in e.predef if x["motor"] == "gyroflow")
+        self.assertEqual(g["estab"], {"uniformidade": 70})
+        e.apagar_predef(g["id"])
+        self.assertEqual([x["motor"] for x in Estado(base / "estado.json").predef], ["hsp"])
+        with self.assertRaises(ValueError):
+            e.salvar_predef("X", "outro", {})
 
 
 class TesteEstadoEFila(unittest.TestCase):
@@ -517,6 +616,8 @@ class TestWindows(unittest.TestCase):
         try:
             visor = Visor(estado)                 # já põe o clipe na fila: faz o vídeo leve e tenta o voo (falha)
             self.assertTrue(esperar(lambda: c["id"] in visor._voo_falhou, 30))
+            # (o voo agora vem antes do vídeo leve: espera o vídeo leve também, que muda o clipe uma vez)
+            self.assertTrue(esperar(lambda: (estado.clipe(c["id"]) or {}).get("proxy"), 60))
             time.sleep(0.3)
             while not q.empty():
                 q.get()
@@ -689,13 +790,20 @@ class TesteHyperSmoothPro(unittest.TestCase):
         self.assertEqual(len(render.presets), 1)
 
     def test_motor_padrao_nao_muda_a_assinatura(self):
+        from nucleo.estado import CAMPOS_FLOWFPV
         sem = {"estab": {k: v for k, v in self.estado.padrao["estab"].items() if k != "motor"}}
-        self.assertEqual(assinatura(dict(sem, estab=dict(sem["estab"], motor="gyroflow"))),
+        antigo = {k: v for k, v in sem["estab"].items() if k not in CAMPOS_FLOWFPV}   # como era antes do motor FlowFPV
+        self.assertEqual(assinatura(dict(sem, estab=dict(sem["estab"], motor="gyroflow"))), assinatura({"estab": antigo}))
+        self.assertEqual(assinatura({"estab": antigo}),
                          "%s" % __import__("hashlib").md5(json.dumps(
-                             {"estab": sem["estab"], "cor": {"ativa": False},
+                             {"estab": antigo, "cor": {"ativa": False},
                               "corte": {"auto": True, "in_ms": None, "out_ms": None}}, sort_keys=True).encode()
                          ).hexdigest()[:12])
         self.assertNotEqual(assinatura({"estab": {"motor": "hsp"}}), assinatura({"estab": {"motor": "gyroflow"}}))
+        # ajustes do motor FlowFPV só contam quando ele é o motor escolhido
+        self.assertEqual(assinatura({"estab": {"suavidade": 90}}), assinatura({"estab": {}}))
+        self.assertNotEqual(assinatura({"estab": {"motor": "flowfpv", "suavidade": 90}}),
+                            assinatura({"estab": {"motor": "flowfpv"}}))
 
     def test_enxerto_leva_os_dados_da_camera(self):
         from nucleo.hsp import _caixas, enxertar_udta
@@ -1053,6 +1161,19 @@ class TesteExcluir(BaseExcluir, unittest.TestCase):
         r = self.X.clipes(self.estado, self.fila, [cid], True)
         self.assertEqual(len(r["falhas"]), 2)
         self.assertTrue(bruto.exists() and saida.exists())
+
+    def test_pasta_do_projeto_apagada_ainda_deixa_excluir(self):
+        """Apagou a pasta do projeto no Finder (HD ligado): o vídeo tem que sair do app, não travar."""
+        cid, _, _, _ = self.pronto()
+        shutil.rmtree(self.pasta)
+        r = self.X.clipes(self.estado, self.fila, [cid], True)
+        self.assertEqual(r["excluidos"], 1)
+        self.assertIsNone(self.estado.clipe(cid))
+
+    def test_hd_desligado_segura_a_exclusao(self):
+        self.assertTrue(self.X._hd_desconectado("/Volumes/HD_QUE_NAO_EXISTE_123/PROJETO") if P.IS_MAC
+                        else self.X._hd_desconectado("Q:/PROJETO"))
+        self.assertFalse(self.X._hd_desconectado(str(self.base / "apagada")))
 
     def test_excluir_estabilizando_para_e_nao_entrega(self):
         cid = self.novo()

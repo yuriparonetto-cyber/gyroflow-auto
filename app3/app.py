@@ -17,7 +17,7 @@ AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 
 from nucleo import plataforma as P            # noqa: E402
-from nucleo.base import DADOS, log             # noqa: E402
+from nucleo.base import DADOS, TESTE, log      # noqa: E402
 
 
 def ja_aberto():
@@ -111,7 +111,7 @@ def main():
     from nucleo import Nucleo
     from nucleo.servidor import Servidor
     interface = AQUI / "interface" / "dist"
-    tem_v2 = bool(pids_v2())
+    tem_v2 = False if TESTE else bool(pids_v2())   # a cópia de teste não mexe na versão 2
     nucleo = Nucleo(olhar_cartoes=not tem_v2)
     if tem_v2:
         def assumir():
@@ -119,7 +119,7 @@ def main():
             nucleo.cartoes = Cartoes(nucleo.estado, nucleo.fila)
         desligar_v2(assumir)
     srv = Servidor(nucleo, interface if interface.is_dir() else None).iniciar()
-    if P.IS_MAC:   # o app mudou de nome: a cópia com o nome antigo sai da pasta Aplicativos
+    if P.IS_MAC and not TESTE:   # o app mudou de nome: a cópia com o nome antigo sai da pasta Aplicativos
         from nucleo import antigos
         threading.Timer(4, lambda: antigos.tirar(AQUI, v2_rodando=bool(pids_v2()))).start()
     (DADOS / "rodando.json").write_text(json.dumps({"pid": os.getpid(), "porta": srv.porta, "chave": srv.chave}),

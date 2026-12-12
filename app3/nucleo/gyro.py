@@ -216,6 +216,28 @@ def giro(exe, src_no_alcance: Path, p=None, estabilizado=True, timeout=300, acel
         saida.unlink(missing_ok=True)
 
 
+def giro_bruto(exe, src_no_alcance: Path, timeout=600):
+    """Giro de alta taxa (~2 mil por segundo) e o tempo de leitura do sensor, para o anti-jello do motor FlowFPV.
+    Devolve (tempos_us, quaternions, leitura_ms) ou None."""
+    saida = _rascunho(src_no_alcance) / (src_no_alcance.stem + f".bruto{uuid.uuid4().hex[:10]}.json")
+    campos = '{"original": {"gyroscope": false, "accelerometer": false, "quaternion": true}, "stabilized": {}, "zooming": {}}'
+    try:
+        subprocess.run([exe, str(src_no_alcance), "--export-metadata", f"2:{saida}", "--export-metadata-fields", campos],
+                       capture_output=True, timeout=timeout, **P.escondido())
+        if not saida.exists():
+            return None
+        d = json.loads(saida.read_text(encoding="utf-8"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        saida.unlink(missing_ok=True)
+    q = d.get("quaternions") or {}
+    if len(q) < 100:
+        return None
+    ks = sorted(q, key=int)
+    return [int(k) for k in ks], [q[k] for k in ks], d.get("frame_readout_time")
+
+
 _SELO = "com.apple.security.private.scoped-bookmark-token"
 
 
@@ -277,7 +299,7 @@ def _qmul(a, b):
 
 
 FOLGA_VOO_MS = 2500   # o vídeo começa 2,5 s depois de decolar e termina 2,5 s antes de pousar
-REGRA_VOO = 3         # muda quando a detecção muda: recortes antigos são recalculados
+REGRA_VOO = 4         # muda quando a detecção muda: recortes antigos são recalculados
 SEM_VOO = {"folga_ms": FOLGA_VOO_MS, "regra": REGRA_VOO}   # analisado: não é voo, usa o vídeo todo
 
 
@@ -286,12 +308,25 @@ def voo_atual(auto):
     return auto is not None and (auto.get("folga_ms"), auto.get("regra")) == (FOLGA_VOO_MS, REGRA_VOO)
 
 
-def achar_voo(dados_giro, folga_ms=FOLGA_VOO_MS, limiar=6.0):
+def voo_pelo_arquivo(dados_giro, folga_ms=FOLGA_VOO_MS):
+    """DJI O4: a câmera começa a gravar quando decola e para quando pousa. O voo é o arquivo todo: corta só a
+    folga no começo e no fim (adivinhar pelo giro errava o pouso)."""
+    ts = [x["timestamp_ms"] for x in dados_giro if x.get("timestamp_ms") is not None]
+    dur = max(ts) if ts else 0
+    if dur < 4 * folga_ms:      # curto demais para cortar dos dois lados
+        return None
+    return {"in_ms": round(folga_ms), "out_ms": round(dur - folga_ms), "dur_ms": round(dur),
+            "decolou_ms": 0, "pousou_ms": round(dur), "folga_ms": folga_ms, "regra": REGRA_VOO, "pelo_arquivo": True}
+
+
+def achar_voo(dados_giro, folga_ms=FOLGA_VOO_MS, limiar=6.0, camera=None):
     """Decolagem e pouso de drone (FPV com GoPro ou DJI). O vídeo final começa 2,5 s DEPOIS de sair do chão e
     termina 2,5 s ANTES de tocar o chão.
     Voando, o motor vibra a câmera o tempo todo (acelerômetro) e a câmera gira; no chão, com o motor desligado,
     fica tudo parado. Trechos curtos de movimento (apertar o botão da GoPro, pegar o drone na mão) não contam.
     Devolve {"in_ms", "out_ms", "dur_ms", "decolou_ms", "pousou_ms"} ou None (não é voo / não vale cortar)."""
+    if camera == "DJI":
+        return voo_pelo_arquivo(dados_giro, folga_ms)
     d = sorted((x for x in dados_giro if x.get("org_quat")), key=lambda x: x["frame"])
     if len(d) < 60:
         return None

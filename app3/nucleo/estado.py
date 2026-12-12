@@ -20,12 +20,22 @@ PADRAO_ESTAB = {
     "correcao_lente": 100,     # 0..100 (0 = mantém o olho de peixe)
     "horizonte": False,        # nivelar horizonte
     "proporcao": "original",   # original | 16:9 | 4:3 | 9:16 | 1:1 | 4:5
-    "motor": "gyroflow",       # gyroflow | hsp (HyperSmooth Pro pelo GoPro Player; só GoPro, só Mac)
+    "motor": "gyroflow",       # gyroflow | flowfpv (motor próprio; só Mac) | hsp (HyperSmooth Pro pelo GoPro Player; só GoPro, só Mac)
+    # motor FlowFPV (ver nucleo/motor.py)
+    "suavidade": 40,           # 0..100 (0,4 s .. 2,0 s)
+    "velocidade_zoom": 60,     # 0..100 (quão rápido o zoom muda)
+    "zoom_base": 110,          # % do zoom nos trechos calmos
+    "zoom_max": 150,           # % máximo nos apertos
+    "firmeza_horizonte": 33,   # 0..100 (o giro em volta da lente fica mais firme que os outros eixos)
+    "nivelar": 0,              # 0..100 (% da inclinação do horizonte que é tirada)
+    "anti_jello": True,        # corrige o jello linha a linha com o giro de alta taxa
 }
+CAMPOS_FLOWFPV = ("suavidade", "velocidade_zoom", "zoom_base", "zoom_max", "firmeza_horizonte", "nivelar", "anti_jello")
 PADRAO_COR = dict(LK.PADRAO, ativa=False)
 PADRAO_CORTE = {"auto": True, "in_ms": None, "out_ms": None,   # in/out à mão vencem o automático
                 "trechos": []}   # vários cortes: [[in_ms, out_ms], ...]; cada um sai num arquivo próprio
 PADRAO_AJUSTES = {"estab": PADRAO_ESTAB, "cor": PADRAO_COR, "corte": PADRAO_CORTE}
+MOTORES = ("gyroflow", "flowfpv", "hsp")   # cada motor calcula de um jeito: cada um guarda os seus ajustes e predefinições
 
 PREFS_PADRAO = {
     "pasta_destino": str(P.saida_dir()),
@@ -69,8 +79,16 @@ def completar_ajustes(a):
 def assinatura(ajustes):
     """O que muda o arquivo final. Se mudar depois de pronto, o clipe fica 'desatualizado'."""
     a = completar_ajustes(ajustes)
-    cor = a["cor"] if a["cor"].get("ativa") else {"ativa": False}
+    cor = dict(a["cor"]) if a["cor"].get("ativa") else {"ativa": False}
+    if not cor.get("sombras"):   # campo novo: zero não conta (vídeos com cor de antes continuam "prontos")
+        cor.pop("sombras", None)
+    if not cor.get("lut"):   # sem LUT da pessoa: os campos dele não contam
+        for k in ("lut", "lut_pct", "lut_entrada"):
+            cor.pop(k, None)
     estab = dict(a["estab"])
+    if estab.get("motor") != "flowfpv":   # campos só do motor FlowFPV não mudam o arquivo dos outros motores
+        for k in CAMPOS_FLOWFPV:
+            estab.pop(k, None)
     if estab.get("motor") == "gyroflow":   # o padrão não entra na conta: vídeos prontos de antes continuam "prontos"
         estab.pop("motor")
     corte = dict(a["corte"])
@@ -110,6 +128,11 @@ class Estado:
         if self.prefs["segundos_auto"] == 6:      # padrão antigo, curto demais para ver (nunca houve tela para mudar)
             self.prefs["segundos_auto"] = 10
         self.padrao = completar_ajustes(d.get("padrao"))
+        # últimos ajustes de estabilização usados em cada motor (voltam ao trocar de motor)
+        self.motores = {m: mesclar({k: v for k, v in PADRAO_ESTAB.items() if k != "motor"}, (d.get("motores") or {}).get(m))
+                        for m in MOTORES}
+        # predefinições do usuário, cada uma de um motor: [{id, nome, motor, estab}]
+        self.predef = [x for x in d.get("predef", []) if x.get("motor") in MOTORES and x.get("nome")]
         self.projetos = {p["id"]: p for p in d.get("projetos", [])}
         self.ativo = d.get("ativo")
         self.vistos = d.get("vistos", {})      # chave do bruto -> id do clipe (não importa duas vezes)
@@ -191,6 +214,7 @@ class Estado:
         with self.lock:
             gravar_json(self.arquivo, {
                 "versao": 3, "prefs": self.prefs, "padrao": self.padrao, "ativo": self.ativo,
+                "motores": self.motores, "predef": self.predef,
                 "projetos": [{k: v for k, v in p.items() if k != "disponivel"} for p in self.projetos.values()],
                 "vistos": self.vistos, "feitos": self.feitos,
                 "recuperado": self.recuperado})
@@ -208,6 +232,7 @@ class Estado:
         """Tudo que a interface precisa para desenhar a tela."""
         with self.lock:
             return copy.deepcopy({"prefs": self.prefs, "padrao": self.padrao, "ativo": self.ativo,
+                                  "motores": self.motores, "predef": self.predef,
                                   "projetos": list(self.projetos.values()),
                                   "clipes": list(self.clipes.values())})
 
@@ -264,6 +289,15 @@ class Estado:
             self.clipes[c["id"]] = c
             for k in chaves:
                 self.vistos[k] = c["id"]
+            # a pasta do projeto sumiu (apagada ou movida): entrou vídeo nele, então ela volta a existir;
+            # sem ela o clipe não era gravado e sumia ao reabrir o app
+            pj = self.projetos.get(pid)
+            if pj and not Path(pj["pasta"]).exists():
+                try:
+                    Path(pj["pasta"]).mkdir(parents=True, exist_ok=True)
+                    pj["disponivel"] = True
+                except OSError:
+                    pass
             self.salvar(pid)
         eventos.emitir("clipe", copy.deepcopy(c))
         return copy.deepcopy(c)
@@ -272,7 +306,9 @@ class Estado:
         """Muda os ajustes de um clipe (só as chaves enviadas). Pronto + ajuste novo = desatualizado."""
         with self.lock:
             c = self.clipes[cid]
+            parcial = self._por_motor(c["ajustes"], parcial)
             c["ajustes"] = mesclar(c["ajustes"], parcial)
+            self._lembrar_motor(c["ajustes"])
             if c["estado"] == "pronto" and c.get("assinatura_saida") != assinatura(c["ajustes"]):
                 c["estado"] = "desatualizado"
             elif c["estado"] == "desatualizado" and c.get("assinatura_saida") == assinatura(c["ajustes"]):
@@ -297,9 +333,55 @@ class Estado:
 
     def ajustar_padrao(self, parcial):
         with self.lock:
+            parcial = self._por_motor(self.padrao, parcial)
             self.padrao = mesclar(self.padrao, parcial)
+            self._lembrar_motor(self.padrao)
             self.salvar()
         eventos.emitir("padrao", copy.deepcopy(self.padrao))
+
+    # ------------------------------------------------------------ motores e predefinições
+    def _por_motor(self, ajustes, parcial):
+        """Trocar só o motor guarda os ajustes do motor que sai e traz os últimos usados no que entra."""
+        est = (parcial or {}).get("estab")
+        if not (isinstance(est, dict) and set(est) == {"motor"}):
+            return parcial
+        novo, velho = est["motor"], ajustes["estab"].get("motor", "gyroflow")
+        if novo == velho or novo not in MOTORES:
+            return parcial
+        self.motores[velho] = {k: v for k, v in ajustes["estab"].items() if k != "motor"}
+        return dict(parcial, estab=dict(self.motores[novo], motor=novo))
+
+    def _lembrar_motor(self, ajustes):
+        m = ajustes["estab"].get("motor", "gyroflow")
+        if m in MOTORES:
+            antes = self.motores.get(m)
+            self.motores[m] = {k: v for k, v in ajustes["estab"].items() if k != "motor"}
+            if antes != self.motores[m]:
+                eventos.emitir("motores", copy.deepcopy(self.motores))
+
+    def salvar_predef(self, nome, motor, estab):
+        nome = (nome or "").strip()[:40]
+        if not nome or motor not in MOTORES:
+            raise ValueError("predefinição sem nome ou com motor desconhecido")
+        valores = {k: v for k, v in (estab or {}).items() if k in PADRAO_ESTAB and k != "motor"}
+        with self.lock:
+            existente = next((x for x in self.predef if x["motor"] == motor and x["nome"].lower() == nome.lower()), None)
+            if existente:      # mesmo nome no mesmo motor: atualiza
+                existente["estab"] = valores
+            else:
+                self.predef.append({"id": uuid.uuid4().hex[:8], "nome": nome, "motor": motor, "estab": valores})
+            self.salvar()
+            out = copy.deepcopy(self.predef)
+        eventos.emitir("predef", out)
+        return out
+
+    def apagar_predef(self, pid):
+        with self.lock:
+            self.predef = [x for x in self.predef if x["id"] != pid]
+            self.salvar()
+            out = copy.deepcopy(self.predef)
+        eventos.emitir("predef", out)
+        return out
 
     def ajustar_prefs(self, parcial):
         if "bitrate_mbps" in (parcial or {}):   # número em Mbps dentro do que o app aceita, ou None (igual ao original)

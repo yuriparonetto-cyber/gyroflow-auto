@@ -49,11 +49,26 @@ def _limpar(estado, clipes, projetos, arquivos):
     return foram, falhas
 
 
+def _hd_desconectado(pasta):
+    """A pasta está num HD/cartão que não está conectado agora (e não numa pasta que a pessoa apagou)."""
+    pasta = Path(pasta)
+    if pasta.exists():
+        return False
+    partes = pasta.parts
+    if P.IS_MAC and len(partes) > 2 and partes[1] == "Volumes":
+        return not Path("/", "Volumes", partes[2]).exists()
+    if not P.IS_MAC and pasta.anchor:
+        return not Path(pasta.anchor).exists()
+    return False
+
+
 def clipes(estado, fila, ids, arquivos=False):
     alvos = [c for c in (estado.clipe(i) for i in ids) if c]
     projetos = {c["projeto"]: estado.projeto(c["projeto"]) for c in alvos}
     for p in projetos.values():
-        if p and not Path(p["pasta"]).exists():   # a lista de vídeos mora na pasta: sem ela o vídeo voltaria depois
+        # a lista de vídeos mora na pasta: com o HD desligado, o vídeo voltaria quando ele fosse conectado. Pasta
+        # apagada com o HD ligado não volta mais: aí o vídeo sai do app normalmente
+        if p and _hd_desconectado(p["pasta"]):
             raise ValueError(f"não achei a pasta do projeto {p['nome']} (o HD está conectado?)")
     for c in alvos:
         fila.cancelar(c["id"])

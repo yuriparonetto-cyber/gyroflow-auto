@@ -11,6 +11,8 @@ from . import cor as COR
 from . import gyro as G
 from . import hsp as HSP
 from . import plataforma as P
+from . import proprio as PR
+from . import look as LK
 from .base import CACHE, eventos, log
 from .estado import assinatura, trechos_marcados
 from .midia import devolver_metadados, juntar, ler_info, taxa_mbps
@@ -210,6 +212,10 @@ class Fila:
             if usar_hsp and (c["camera"] != "GoPro" or not P.IS_MAC):
                 log(f"{c['nome']}: o HyperSmooth Pro só vale para GoPro no Mac; este vai pelo Gyroflow.", "aviso")
                 usar_hsp = False
+            usar_proprio = not usar_hsp and aj["estab"].get("motor") == "flowfpv"
+            if usar_proprio and not PR.disponivel():
+                log(f"{c['nome']}: o motor FlowFPV só roda no Mac; este vai pelo Gyroflow.", "aviso")
+                usar_proprio = False
             if not usar_hsp and not tem_gyro:
                 raise RuntimeError("o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app")
             # o Gyroflow da App Store só lê dentro da pasta dele (cópia passageira); o do site e o GoPro Player
@@ -229,7 +235,8 @@ class Fila:
                         if not tem_gyro:
                             raise RuntimeError("sem o Gyroflow instalado")
                         para_ler = src or G.no_alcance(fonte, trabalho)[0]
-                        auto = G.achar_voo(G.giro(exe, para_ler, estabilizado=False, acelerometro=True)) or dict(G.SEM_VOO)
+                        auto = G.achar_voo(G.giro(exe, para_ler, estabilizado=False, acelerometro=True),
+                                          camera=c.get("camera")) or dict(G.SEM_VOO)
                     except Exception as e:
                         log(f"{c['nome']}: não consegui ler o giro para o corte automático ({e}).", "aviso")
                         auto = {}
@@ -255,6 +262,7 @@ class Fila:
                     k = len(trechos) or 1
                     self.estado.progresso(cid, etapa, ((n - 1) * 100 + (pct or 0)) / k, eta or 0)
                 prog("estabilizando", 0, None)
+                cor_feita = False
                 # 3a. HyperSmooth Pro (GoPro Player): o corte é feito antes, sem recodificar
                 if usar_hsp:
                     entrada, dur = fonte, info["duracao"]
@@ -276,7 +284,19 @@ class Fila:
                                     cancelado=cancelado, mbps=taxa_mbps(prefs.get("bitrate_mbps"), info.get("bitrate")))
                     if entrada != fonte:
                         Path(entrada).unlink(missing_ok=True)
-                # 3b. Gyroflow
+                # 3b. motor FlowFPV: caminho nosso, render numa passada só (estabilização + anti-jello + cor)
+                elif usar_proprio:
+                    p, _ = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
+                    cor_junto = aj["cor"].get("ativa") and not LK.filtros_efeitos(
+                        aj["cor"], largura=info.get("largura") or 3840, altura=info.get("altura") or 2160)
+                    cor_feita = cor_junto
+                    if cor_junto:
+                        nome = base + prefs["sufixo_cor"] + ".mp4"
+                    PR.exportar(exe, src, trabalho / nome, aj["estab"], info, p, trecho, c["camera"],
+                                aj["cor"] if cor_junto else None,
+                                taxa_mbps(prefs.get("bitrate_mbps"), info.get("bitrate")),
+                                progresso=lambda pct, eta: prog("estabilizando", pct, eta), cancelado=cancelado)
+                # 3c. Gyroflow
                 else:
                     p, params = G.preset(aj["estab"], prefs, info, trabalho, nome, src, trecho)
                     for tentativa in (1, 2):
@@ -296,12 +316,21 @@ class Fila:
                             prog("estabilizando", 0, None)
                 out = parcial or trabalho / nome
                 if not out.exists() or out.stat().st_size < 1000:
-                    raise RuntimeError(("o GoPro Player" if usar_hsp else "o Gyroflow") + " terminou sem gerar o vídeo")
+                    raise RuntimeError(("o GoPro Player" if usar_hsp else "o motor FlowFPV" if usar_proprio else "o Gyroflow")
+                                   + " terminou sem gerar o vídeo")
                 st = fontes[0].stat()
-                devolver_metadados(out, c["info"] or {}, fontes[0].name,
-                                   (getattr(st, "st_birthtime", st.st_mtime), st.st_mtime), prefs["codec"])
-                # 4. cor (um arquivo só)
-                if aj["cor"].get("ativa"):
+                orig, codec = c["info"] or {}, prefs["codec"]
+                if usar_proprio:
+                    # o motor FlowFPV grava sempre HEVC em faixa cheia (0-1023): marcar como "limitada" (a do original)
+                    # faz o player esticar o contraste e estourar as altas. Com a cor aplicada junto, já é Rec.709.
+                    orig = dict(orig, range="pc")
+                    if cor_feita:
+                        orig.update(trc="bt709", pri="bt709", mat="bt709")
+                    codec = "H.265/HEVC"
+                devolver_metadados(out, orig, fontes[0].name,
+                                   (getattr(st, "st_birthtime", st.st_mtime), st.st_mtime), codec)
+                # 4. cor (um arquivo só; no motor FlowFPV ela já saiu junto, salvo grão/halation/vinheta)
+                if aj["cor"].get("ativa") and not (usar_proprio and cor_feita):
                     self.estado.mudar(cid, persistir=False, estado="aplicando_cor")
                     prog("aplicando_cor", 0, None)
                     com_cor = trabalho / (base + prefs["sufixo_cor"] + ".mp4")
@@ -337,8 +366,8 @@ class Fila:
                     except Exception:
                         pass
             log(f"{c['nome']}: estabilizado em {time.time() - t0:.0f} s "
-                f"({'HyperSmooth Pro' if usar_hsp else aj['estab']['proporcao']}, "
-                f"uniformidade {aj['estab']['uniformidade']}).")
+                f"({'HyperSmooth Pro' if usar_hsp else ('motor FlowFPV, ' if usar_proprio else '') + aj['estab']['proporcao']}, "
+                f"{('suavidade ' + str(aj['estab'].get('suavidade', 40))) if usar_proprio else ('uniformidade ' + str(aj['estab']['uniformidade']))}).")
             self.estado.mudar(cid, estado="pronto", saida=finais[0], saidas=finais, assinatura_saida=assinatura(aj),
                               erro=None, feito=time.time())
             self.estado.anotar_feito(cid)

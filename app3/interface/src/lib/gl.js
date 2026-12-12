@@ -13,6 +13,8 @@ precision highp float;
 precision highp sampler3D;
 uniform sampler2D uImg;
 uniform sampler2D uTab;
+uniform sampler2D uInv;
+uniform float uUMax, uInvN;
 uniform sampler3D uLut;
 uniform int uModo;
 uniform bool uCor;
@@ -37,7 +39,16 @@ void main() {
   vec3 c;
   if (uModo == 0) {
     vec2 o = (p - .5) * uSaida;                          // px do quadro de saída
-    vec3 r = uR * vec3(o / uFo, 1.);                     // estabilizado -> câmera original
+    vec2 u = o / uFo;
+    if (uUMax > 0.) {                                    // motor FlowFPV com correção de lente parcial
+      float n = length(u);
+      float x = min(n, uUMax) / uUMax * (uInvN - 1.);
+      float i = floor(x);
+      float a0 = texelFetch(uInv, ivec2(int(i), 0), 0).r;
+      float a1 = texelFetch(uInv, ivec2(int(min(i + 1., uInvN - 1.)), 0), 0).r;
+      u = u / max(n, 1e-12) * tan(mix(a0, a1, x - i));
+    }
+    vec3 r = uR * vec3(u, 1.);                           // estabilizado -> câmera original
     float rxy = length(r.xy);
     float th = atan(rxy, r.z);
     if (th >= uThetaMax) { saida = vec4(0., 0., 0., 1.); return; }
@@ -100,10 +111,13 @@ export class Previa {
     this.u = new Proxy({}, { get: (c, k) => (c[k] ??= gl.getUniformLocation(prog, k)) })
     this.texImg = this._tex2d(gl.LINEAR)
     this.texTab = this._tex2d(gl.NEAREST)
+    this.texInv = this._tex2d(gl.NEAREST)
     this.texLut = gl.createTexture()
     gl.uniform1i(this.u.uImg, 0)
     gl.uniform1i(this.u.uTab, 1)
     gl.uniform1i(this.u.uLut, 2)
+    gl.uniform1i(this.u.uInv, 3)
+    gl.uniform1f(this.u.uUMax, 0)
     this.temLente = false
     this.temLut = false
   }
@@ -132,6 +146,16 @@ export class Previa {
     gl.uniform2f(this.u.uC, l.c[0], l.c[1])
     gl.uniform2f(this.u.uCalib, l.calib[0], l.calib[1])
     this.fx = l.fx
+    // correção de lente parcial do motor FlowFPV (tabela raio da saída -> ângulo)
+    if (l.inversa && l.u_max > 0) {
+      gl.activeTexture(gl.TEXTURE3)
+      gl.bindTexture(gl.TEXTURE_2D, this.texInv)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, l.inversa.length, 1, 0, gl.RED, gl.FLOAT, new Float32Array(l.inversa))
+      gl.uniform1f(this.u.uInvN, l.inversa.length)
+      gl.uniform1f(this.u.uUMax, l.u_max)
+    } else {
+      gl.uniform1f(this.u.uUMax, 0)
+    }
   }
 
   lut(d) {

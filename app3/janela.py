@@ -42,6 +42,11 @@ class Api:
                                                 file_types=("Vídeos (*.mp4;*.MP4;*.mov;*.MOV)", "Todos (*.*)"))
         return list(r or [])
 
+    def escolher_lut(self):
+        r = ESTADO["janela"].create_file_dialog(webview.FileDialog.OPEN,
+                                                file_types=("LUT (*.cube;*.CUBE)", "Todos (*.*)"))
+        return r[0] if r else None
+
     def escolher_app(self):
         r = ESTADO["janela"].create_file_dialog(webview.FileDialog.OPEN)
         return r[0] if r else None

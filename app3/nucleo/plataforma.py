@@ -26,7 +26,9 @@ else:
     GYRO_DATA = HOME / "Library/Application Support/Gyroflow"
     EXE = ""
 
-BIN_DIR = APP_DIR / "bin"
+# a cópia de teste ("FlowFPV Teste") tem atalhos próprios, para não desviar os do app normal (ver build/lancador.c)
+BIN_DIR = APP_DIR / ("bin_teste" if ((Path(__file__).resolve().parent.parent / "TESTE").exists()
+                                     or os.environ.get("GFA3_TESTE")) else "bin")
 LUT_DIR = APP_DIR / "luts"
 
 # no Windows, nenhum subprocesso abre janela preta de console

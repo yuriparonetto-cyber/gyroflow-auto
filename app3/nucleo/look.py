@@ -5,7 +5,7 @@ Trabalha como um grading "de cena" (scene referred):
   2. na luz da cena: balanço de branco/tint (adaptação cromática de Bradford), exposição (2^stops) e
      contraste (multiplica a inclinação em stops em volta do cinza 18%)
   3. volta para o Log e passa pelo LUT oficial da câmera (Log -> Rec709) — a "curva base"
-  4. na imagem de tela: altas (ombro + rolloff), fade (pé + rolloff), saturação subtrativa, riqueza,
+  4. na imagem de tela: sombras, altas (ombro + rolloff), fade (pé + rolloff), saturação subtrativa, riqueza,
      bleach bypass, split tone e look (LUT) a X %
 Tudo vira um LUT 3D único. Halation, bloom, grão e vinheta dependem dos vizinhos e viram filtros do ffmpeg.
 """
@@ -22,6 +22,7 @@ PADRAO = {
     "altas_suave": 0.5,    # 0..1 suavidade do ombro (alto também escurece o meio)
     "saturacao": 1.0,      # 0..3 subtrativa: saturar escurece a cor, como filme
     "riqueza": 1.0,        # 0..3 age nas cores já saturadas
+    "sombras": 0,          # -100..+100 clareia (+) ou escurece (-) só as partes escuras; o preto puro fica no lugar
     "fade": 0.0,           # 0..1 levanta o piso do preto
     "fade_suave": 0.65,    # 0..1 até onde o levantamento sobe
     "bleach": 0.0,         # 0..1 bleach bypass
@@ -35,7 +36,11 @@ PADRAO = {
     "vinheta": 0.0,        # 0..1
     "look": "fuji_classico.cube",  # LUT de look (pasta luts) ou "" para nenhum
     "look_pct": 50,        # 0..100
+    "lut": "",             # LUT da pessoa (pasta luts/meus) ou "" para nenhum
+    "lut_pct": 100,        # 0..100
+    "lut_entrada": "rec709",   # rec709: LUT criativo, por cima da imagem pronta | log: converte o Log da câmera
 }
+PASTA_MEUS = None   # pasta dos LUTs carregados pela pessoa (definida em cor.py)
 
 PRESETS = {
     "Neutro": {},
@@ -190,6 +195,14 @@ def tela(out, p):
     """Ajustes criativos na imagem de tela (Rec709 0..1)."""
     lin = [max(0.0, v) ** 2.4 for v in out]
     L = _lum(lin)
+    sh = max(-1.0, min(1.0, float(p.get("sombras", 0) or 0) / 100))
+    if abs(sh) > 1e-4 and L > 0:
+        # ganho em stops que é máximo no escuro e some até os meios-tons (pelo brilho de tela, não pela luz);
+        # multiplicar mantém o preto puro preto e não mexe na cor
+        w = 1.0 - _smooth(0.0, 0.62, L ** (1 / 2.4))
+        g = 2.0 ** (sh * 1.3 * w * w)
+        lin = [v * g for v in lin]
+        L = _lum(lin)
     s = float(p["saturacao"])
     if abs(s - 1) > 1e-4 and L > 0:
         mx = max(lin)
@@ -237,14 +250,46 @@ def tela(out, p):
     return out
 
 
-def transformar(r, g, b, p, ganhos=None, conv=None):
-    """Um pixel Log da câmera (0..1) -> pixel final de tela (0..1)."""
+def transformar(r, g, b, p, ganhos=None, conv=None, meu=None):
+    """Um pixel Log da câmera (0..1) -> pixel final de tela (0..1). meu = (LUT, mistura) de um LUT de entrada Log
+    da pessoa: troca (ou mistura com) a conversão oficial da câmera, depois dos ajustes de cena."""
     if conv is None:   # sem LUT da câmera: trata a entrada como Rec709 (só os ajustes de tela)
         return tela([r, g, b], p)
     gk = ganhos if ganhos is not None else _ganhos(p)
-    c = cena([r, g, b], p, calibrar(conv), gk)
-    c = amostrar(conv, *[min(1.0, max(0.0, v)) for v in c])
-    return tela(c, p)
+    c = [min(1.0, max(0.0, v)) for v in cena([r, g, b], p, calibrar(conv), gk)]
+    cc = amostrar(conv, *c)
+    if meu:
+        u = amostrar(meu[0], *c)
+        cc = [cc[i] * (1 - meu[1]) + u[i] * meu[1] for i in range(3)]
+    return tela(cc, p)
+
+
+def meu_lut(p):
+    """O LUT carregado pela pessoa: (lut, mistura, entrada) ou None."""
+    nome = p.get("lut")
+    if not nome or not PASTA_MEUS or float(p.get("lut_pct") or 0) <= 0:
+        return None
+    path = Path(PASTA_MEUS) / Path(nome).name
+    if not path.exists():
+        return None
+    try:
+        lut = _lut_cacheado(path)
+    except (AssertionError, ValueError, OSError):
+        return None
+    return lut, float(p["lut_pct"]) / 100.0, "log" if p.get("lut_entrada") == "log" else "rec709"
+
+
+def _pixel(ri, gi, bi, m, p, gk, conv, look, mix, meu):
+    """Um ponto do LUT final: ajustes + conversão da câmera (ou o LUT Log da pessoa) + look + LUT criativo da pessoa."""
+    log_meu = (meu[0], meu[1]) if meu and meu[2] == "log" and conv else None
+    c = transformar(ri / m, gi / m, bi / m, p, gk, conv, log_meu)
+    if look:
+        l = amostrar(look, *c)
+        c = [c[i] * (1 - mix) + l[i] * mix for i in range(3)]
+    if meu and not log_meu:
+        u = amostrar(meu[0], *[min(1.0, max(0.0, v)) for v in c])
+        c = [c[i] * (1 - meu[1]) + u[i] * meu[1] for i in range(3)]
+    return c
 
 
 # ---------------------------------------------------------------- LUT
@@ -316,6 +361,7 @@ def valores_lut(conv_path, p, pasta_looks, size=17):
     look = _lut_cacheado(look_path) if look_path and Path(look_path).exists() and p["look_pct"] > 0 else None
     mix = float(p["look_pct"]) / 100.0
     gk = _ganhos(p) or []
+    meu = meu_lut(p)
     if conv:
         calibrar(conv)
     m = size - 1
@@ -323,11 +369,7 @@ def valores_lut(conv_path, p, pasta_looks, size=17):
     for bi in range(size):
         for gi in range(size):
             for ri in range(size):
-                c = transformar(ri / m, gi / m, bi / m, p, gk, conv)
-                if look:
-                    l = amostrar(look, *c)
-                    c = [c[i] * (1 - mix) + l[i] * mix for i in range(3)]
-                out.extend(c)
+                out.extend(_pixel(ri, gi, bi, m, p, gk, conv, look, mix, meu))
     return out
 
 
@@ -337,8 +379,10 @@ def assar_lut(conv_path, p, pasta, size=33):
     look_path = Path(pasta) / p["look"] if p.get("look") else None
     if look_path and not look_path.exists():
         look_path = None
+    meu_path = Path(PASTA_MEUS) / Path(p["lut"]).name if p.get("lut") and PASTA_MEUS else None
+    meu_mt = meu_path.stat().st_mtime if meu_path and meu_path.exists() else None
     chave = hashlib.md5(repr((str(conv_path), conv_path and Path(conv_path).stat().st_mtime, str(look_path),
-                              sorted(p.items()), size)).encode()).hexdigest()[:12]
+                              sorted(p.items()), size, meu_mt)).encode()).hexdigest()[:12]
     out = Path(pasta) / f"look_{chave}.cube"
     if out.exists():
         return out
@@ -346,6 +390,7 @@ def assar_lut(conv_path, p, pasta, size=33):
     look = _lut_cacheado(look_path) if look_path and p["look_pct"] > 0 else None
     mix = float(p["look_pct"]) / 100.0
     gk = _ganhos(p) or []
+    meu = meu_lut(p)
     if conv:
         calibrar(conv)
     m = size - 1
@@ -353,10 +398,7 @@ def assar_lut(conv_path, p, pasta, size=33):
     for bi in range(size):
         for gi in range(size):
             for ri in range(size):
-                c = transformar(ri / m, gi / m, bi / m, p, gk, conv)
-                if look:
-                    l = amostrar(look, *c)
-                    c = [c[i] * (1 - mix) + l[i] * mix for i in range(3)]
+                c = _pixel(ri, gi, bi, m, p, gk, conv, look, mix, meu)
                 linhas.append(f"{c[0]:.6f} {c[1]:.6f} {c[2]:.6f}")
     tmp = out.with_suffix(".tmp")
     tmp.write_text("\n".join(linhas) + "\n", encoding="utf-8")

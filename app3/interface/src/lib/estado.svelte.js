@@ -5,9 +5,12 @@ export const app = $state({
   pronto: false,
   conectado: false,
   versao: '',
+  teste: false,
   plataforma: '',
   prefs: {},
   padrao: {},
+  motores: {},             // últimos ajustes de estabilização de cada motor
+  predef: [],              // predefinições salvas: [{id, nome, motor, estab}]
   ativo: null,
   projetos: [],
   clipes: {},
@@ -21,13 +24,15 @@ export const app = $state({
   atualizacao: null,       // {v, url} quando há versão nova publicada
   gyro: { achou: true, loja: false },   // Gyroflow instalado; loja = o da App Store (só lê dentro da pasta dele)
   hsp: { suporta: false, instalado: false, permissao: false },   // HyperSmooth Pro (GoPro Player)
+  flowfpv: false,          // motor FlowFPV (só Mac)
+  luts: [],                // LUTs carregados pela pessoa (.cube)
 })
 
 export async function carregar() {
   const f = await get('foto')
   Object.assign(app, {
-    versao: f.versao, plataforma: f.plataforma, prefs: f.prefs, padrao: f.padrao, ativo: f.ativo,
-    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao, hsp: f.hsp || app.hsp, gyro: f.gyro || app.gyro,
+    versao: f.versao, teste: !!f.teste, plataforma: f.plataforma, prefs: f.prefs, padrao: f.padrao, motores: f.motores || {}, predef: f.predef || [], ativo: f.ativo,
+    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao, hsp: f.hsp || app.hsp, flowfpv: !!f.flowfpv, luts: f.luts || [], gyro: f.gyro || app.gyro,
     clipes: Object.fromEntries(f.clipes.map((c) => [c.id, c])),
   })
   try {
@@ -70,6 +75,8 @@ export function iniciarEventos() {
         break
       case 'ativo': app.ativo = d.id; break
       case 'padrao': app.padrao = d; break
+      case 'motores': app.motores = d; break
+      case 'predef': app.predef = d; break
       case 'prefs': app.prefs = d; break
       case 'fila': app.fila = d; break
       case 'atualizacao': app.atualizacao = d; break
@@ -94,13 +101,29 @@ export function iniciarEventos() {
 }
 
 let proxToast = 1
+const timersToast = new Map()
+const MAX_TOASTS = 3
+// a mesma mensagem de novo (clicou várias vezes) não empilha: a que já está na tela renova e mostra "×2"
 export function toast(msg, tipo = 'info', acao = null, segundos = 5) {
-  const id = proxToast++
-  app.toasts.push({ id, msg, tipo, acao })
-  if (segundos) setTimeout(() => fecharToast(id), segundos * 1000)
+  const igual = app.toasts.find((t) => t.msg === msg && t.tipo === tipo)
+  let id
+  if (igual) {
+    id = igual.id
+    igual.vezes = (igual.vezes || 1) + 1
+    igual.acao = acao
+  } else {
+    id = proxToast++
+    app.toasts.push({ id, msg, tipo, acao, vezes: 1 })
+    // no máximo 3 de uma vez: sai a mais antiga
+    while (app.toasts.length > MAX_TOASTS) fecharToast(app.toasts[0].id)
+  }
+  clearTimeout(timersToast.get(id))
+  if (segundos) timersToast.set(id, setTimeout(() => fecharToast(id), segundos * 1000))
   return id
 }
 export function fecharToast(id) {
+  clearTimeout(timersToast.get(id))
+  timersToast.delete(id)
   app.toasts = app.toasts.filter((t) => t.id !== id)
 }
 

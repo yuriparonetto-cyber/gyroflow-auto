@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import plataforma as P
 from .base import CACHE, DADOS, HISTORICO, eventos
 
-VERSAO = "3.5.1"
+VERSAO = "3.6.0"
 
 
 class Servidor:
@@ -144,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         p = p.resolve()
         raizes = [DADOS, CACHE, P.GYRO_DATA] + [
             Path(x[k]) for x in list(self.servidor.nucleo.estado.projetos.values()) for k in ("pasta", "exportar") if x.get(k)]
-        raizes += [Path(b).parent for c in self.servidor.nucleo.estado.clipes.values() for b in c.get("brutos", [])]
+        raizes += [Path(b).parent for c in self.servidor.nucleo.estado.clipes.values() for b in (c.get("brutos") or []) + (c.get("partes") or [])]
         return any(str(p).startswith(str(Path(r).resolve())) for r in raizes)
 
     def _arquivo(self, caminho):

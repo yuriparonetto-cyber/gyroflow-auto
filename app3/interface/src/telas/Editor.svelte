@@ -38,7 +38,7 @@
   $effect(() => { if (c) ultimoId = c.id })
   function doCard(node, { id }) {
     const card = document.querySelector(`[data-clipe="${id}"]`)
-    if (!card) return { duration: 220, easing: cubicOut, css: (t) => `opacity: ${t}; transform: scale(${0.97 + 0.03 * t})` }
+    if (!card || app.tela !== 'projeto') return { duration: 220, easing: cubicOut, css: (t) => `opacity: ${t}; transform: scale(${0.97 + 0.03 * t})` }
     const a = card.getBoundingClientRect(), b = node.getBoundingClientRect()
     const sx = a.width / b.width, sy = a.height / b.height, dx = a.left - b.left, dy = a.top - b.top
     return {

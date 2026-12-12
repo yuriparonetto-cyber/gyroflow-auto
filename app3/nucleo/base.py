@@ -9,10 +9,13 @@ from pathlib import Path
 
 from . import plataforma as P
 
+# "FlowFPV Teste": a cópia de teste (build com TESTE=1) tem um arquivo TESTE ao lado do núcleo. Ela guarda
+# projetos e ajustes numa pasta só dela, abre junto com o FlowFPV normal e não mexe nele nem nos apps antigos.
+TESTE = (Path(__file__).resolve().parent.parent / "TESTE").exists() or bool(os.environ.get("GFA3_TESTE"))
 # Dados da 3.0 ficam numa pasta própria (convive com a 2.x). GFA3_DADOS troca a pasta (testes).
-DADOS = Path(os.environ.get("GFA3_DADOS") or (P.APP_DIR / "v3"))
+DADOS = Path(os.environ.get("GFA3_DADOS") or (P.APP_DIR / ("teste" if TESTE else "v3")))
 # O Gyroflow da App Store só lê/escreve dentro da pasta dele: o trabalho temporário fica lá.
-CACHE = Path(os.environ.get("GFA3_CACHE") or (P.GYRO_DATA / "GyroflowAuto3_cache"))
+CACHE = Path(os.environ.get("GFA3_CACHE") or (P.GYRO_DATA / ("GyroflowAuto3_cache_teste" if TESTE else "GyroflowAuto3_cache")))
 HISTORICO = DADOS / "historico.log"
 AQUI = Path(__file__).resolve().parent
 LUTS = AQUI / "luts"

@@ -5,7 +5,12 @@
   import Progresso from './Progresso.svelte'
   import Icone from './Icone.svelte'
   import { luz } from '../lib/efeitos.js'
-  let { clipe, indice = 0, onabrir, selecionado = false } = $props()
+  // marcado = na seleção (vários vídeos); marcando = já há algo marcado: o clique só marca e desmarca
+  let { clipe, indice = 0, onabrir, selecionado = false, marcado = false, marcando = false, onmarcar } = $props()
+  function clique(e) {
+    if (onmarcar && (marcando || e.metaKey || e.ctrlKey || e.shiftKey)) onmarcar(e)
+    else onabrir?.(clipe)
+  }
   const ativo = $derived(ATIVOS.includes(clipe.estado) && clipe.estado !== 'na_fila')
   const pct = $derived(clipe.progresso?.pct ?? null)
   const aj = $derived(clipe.ajustes || {})
@@ -16,9 +21,16 @@
   const tamQuadro = $derived(razao >= CAIXA ? { w: 100, h: (CAIXA / razao) * 100 } : { w: (razao / CAIXA) * 100, h: 100 })
   const podeIniciar = $derived(['novo', 'desatualizado', 'erro', 'cancelado'].includes(clipe.estado))
 </script>
-<div class="clipe" use:luz data-clipe={clipe.id} class:selecionado role="button" tabindex="0" style:--i={indice}
-  onclick={() => onabrir?.(clipe)} onkeydown={(e) => e.key === 'Enter' && onabrir?.(clipe)}>
+<div class="clipe" use:luz data-clipe={clipe.id} class:selecionado class:marcado class:marcando role="button" tabindex="0" style:--i={indice}
+  onclick={clique} onkeydown={(e) => e.key === 'Enter' && onabrir?.(clipe)}>
   <div class="mini" style:--c={ESTADOS[clipe.estado]?.cor}>
+    {#if onmarcar}
+      <button class="marca" class:on={marcado} role="checkbox" aria-checked={marcado} aria-label="Selecionar {clipe.nome}"
+        title="Selecionar (⌘/Ctrl + clique; Shift + clique para um intervalo)"
+        onclick={(e) => { e.stopPropagation(); onmarcar(e, true) }} onkeydown={(e) => e.stopPropagation()}>
+        <svg viewBox="0 0 16 16" width="12" height="12"><path d="M3.5 8.5l3 3 6-7" /></svg>
+      </button>
+    {/if}
     {#if clipe.miniatura}
       <img class="fundo" src={arquivo(clipe.miniatura)} alt="" loading="lazy" />
       <div class="quadro" style:width="{tamQuadro.w}%" style:height="{tamQuadro.h}%">
@@ -71,6 +83,19 @@
   .prop { left: 8px; bottom: 8px; color: var(--ciano); }
   .cor { left: 8px; top: 8px; color: #fff; background: var(--grad); }
   .cortes { right: 8px; top: 8px; color: var(--texto); }
+  .marca { position: absolute; z-index: 2; left: 8px; top: 8px; width: 22px; height: 22px; border-radius: 7px; padding: 0;
+    display: grid; place-items: center; border: 1.5px solid rgba(255, 255, 255, .7); background: rgba(0, 0, 0, .45); backdrop-filter: blur(6px);
+    opacity: 0; transform: scale(.85); transition: opacity var(--rapido), transform var(--medio) var(--mola), background var(--rapido), border-color var(--rapido); }
+  .marca svg { fill: none; stroke: #fff; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+    stroke-dasharray: 16; stroke-dashoffset: 16; transition: stroke-dashoffset 220ms var(--suave); }
+  .clipe:hover .marca, .marcando .marca, .marca:focus-visible { opacity: 1; transform: none; }
+  .marca.on { background: var(--violeta); border-color: transparent; }
+  .marca.on svg { stroke-dashoffset: 0; }
+  .marcado { border-color: var(--ciano); box-shadow: 0 0 0 1px var(--ciano), var(--sombra); }
+  .marcando .cor { left: 38px; }
+  .clipe:hover .cor { left: 38px; }
+  .cor { transition: left var(--medio) var(--suave); }
+  @media (prefers-reduced-motion: reduce) { .marca, .marca svg, .cor { transition: none; } }
   .corpo { padding: 10px 12px 12px; }
   .nome { font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; }
   .linha { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

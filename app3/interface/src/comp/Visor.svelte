@@ -1,7 +1,7 @@
 <script>
   // Visor do editor: parado/arrastando = prévia na placa de vídeo (lente + giro do Gyroflow);
   // tocando = quadros renderizados pelo próprio Gyroflow (igual ao vídeo final). Cor ao vivo por cima.
-  import { onDestroy } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import { get, post, arquivo } from '../lib/api.js'
   import { Previa } from '../lib/gl.js'
   import { tempo, toast } from '../lib/estado.svelte.js'
@@ -47,6 +47,11 @@
   // (só quando troca de clipe ou quando passa a faltar algo: pedir a cada mudança do clipe virava um laço
   //  sem fim se o cálculo falhasse — ex.: Gyroflow não encontrado)
   const idClipe = $derived(clipe.id)
+  // enquanto o vídeo leve não fica pronto (minutos num take longo de 5.3K), a prévia usa o próprio original:
+  // o Mac decodifica HEVC por hardware. Se não tocar (ex.: Windows sem o codec), espera o vídeo leve.
+  let originalFalhou = $state(null)
+  const original = $derived((clipe.brutos?.length ? clipe.brutos : clipe.partes)?.[0])
+  const fonteVideo = $derived(clipe.proxy ? arquivo(clipe.proxy) : original && originalFalhou !== clipe.id ? arquivo(original) : null)
   const faltaPreparar = $derived(clipe.corte_auto == null || !clipe.proxy)
   $effect(() => {
     if (faltaPreparar)
@@ -58,6 +63,7 @@
   $effect(() => {
     assinaturaEstab
     const id = clipe.id
+    esquecerExato()
     carregando = true
     get('previa/dados', { id }).then((d) => {
       if (id !== clipe.id) return
@@ -65,6 +71,7 @@
       gl?.lente(d.lente)
       carregando = false
       desenhar()
+      untrack(pedirExato)
     }).catch((e) => { erro = e.message; carregando = false })
   })
   // ---- cor: LUT novo a cada ajuste (rápido; ~0,1 s no núcleo)
@@ -91,15 +98,102 @@
     try { gl = new Previa(canvas) } catch (e) { erro = 'Este computador não tem WebGL2: ' + e.message }
   })
 
+  const quadroN = (ms) => Math.max(0, Math.round((ms / 1000) * fps))
   function quadroEm(ms) {
     if (!dados?.quadros?.length) return null
-    const i = Math.max(0, Math.min(dados.quadros.length - 1, Math.round((ms / 1000) * fps)))
+    const i = Math.min(dados.quadros.length - 1, quadroN(ms))
     return dados.quadros[i]
+  }
+  // o tempo do quadro que o vídeo está MOSTRANDO (não o pedido): a correção do giro tem que ser a desse
+  // quadro, senão a prévia treme um quadro para lá e para cá enquanto arrasta
+  let tQuadro = null
+  const temRVFC = typeof HTMLVideoElement !== 'undefined' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype
+  const tempoMostrado = () => (video?.videoWidth ? (tQuadro ?? video.currentTime) * 1000 : pos)
+  function vigiarQuadros(v) {
+    if (!temRVFC || !v) return
+    const cb = (_agora, meta) => {
+      if (v !== video) return
+      tQuadro = meta.mediaTime
+      if (tocando) { mexendo(); aoVivo() }
+      else desenhar(true)
+      v.requestVideoFrameCallback(cb)
+    }
+    v.requestVideoFrameCallback(cb)
+  }
+  $effect(() => { vigiarQuadros(video) })
+
+  // ---- quadro exato: parou a agulha, o próprio Gyroflow renderiza aquele quadro (~0,8 s) e ele entra no lugar
+  let exato = $state(null)          // { n, bmp }
+  let buscandoExato = $state(false)
+  const exatoAqui = $derived(!!exato && exato.n === quadroN(pos))
+  let timerExato = 0, pedidoExato = 0
+  // desligado: a prévia é só ao vivo, sem renderizar nada (o Yuri não quer render na prévia). Fica para os testes
+  // de fidelidade (window.gfaExato), que comparam a prévia com o quadro do próprio Gyroflow.
+  const EXATO_AUTOMATICO = false
+  function pedirExato() {
+    if (!EXATO_AUTOMATICO) return
+    clearTimeout(timerExato)
+    if (tocando || antes) return   // não precisa do vídeo leve: sai direto do original
+    timerExato = setTimeout(async () => {
+      const t = tempoMostrado(), n = quadroN(t)
+      if (exato?.n === n) return
+      const meu = ++pedidoExato
+      buscandoExato = true
+      try {
+        const dpr = window.devicePixelRatio || 1
+        const largura = Math.max(720, Math.round((canvas?.clientWidth || 640) * dpr))
+        const r = await get('previa/exato', { id: clipe.id, ms: (n / fps) * 1000, largura })
+        if (meu !== pedidoExato || r.cancelado || !r.arquivo) return
+        const bmp = await createImageBitmap(await (await fetch(arquivo(r.arquivo))).blob(),
+          { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+        if (meu !== pedidoExato || tocando) { bmp.close?.(); return }
+        exato?.bmp?.close?.()
+        exato = { n: r.n, bmp }
+        desenhar(true)
+      } catch {
+        // sem o quadro exato fica a prévia rápida: não atrapalha
+      } finally {
+        if (meu === pedidoExato) buscandoExato = false
+      }
+    }, 220)
+  }
+  // ---- HyperSmooth Pro: o próprio GoPro Player estabiliza 4 s a partir da agulha e o resultado toca em laço
+  const ehHsp = $derived(clipe.ajustes?.estab?.motor === 'hsp' && clipe.camera === 'GoPro')
+  let hsp = $state(null)            // { url, ini, fim }
+  let fazendoHsp = $state(false)
+  async function previaHsp() {
+    if (fazendoHsp) return
+    if (tocando) parar()
+    fazendoHsp = true
+    try {
+      const r = await post('previa/hsp', { id: clipe.id, ms: pos })
+      hsp = { url: arquivo(r.arquivo), ini: r.ini_ms, fim: r.fim_ms }
+    } catch (e) {
+      toast(e.message || 'Não deu para fazer a prévia no GoPro Player', 'erro')
+    } finally {
+      fazendoHsp = false
+    }
+  }
+  const fecharHsp = () => { hsp = null }
+  $effect(() => { assinaturaEstab; clipe.id; untrack(() => { hsp = null }) })
+
+  function esquecerExato() {
+    untrack(() => {   // chamado dentro de efeitos: não pode virar dependência deles (virava um laço)
+      pedidoExato++
+      buscandoExato = false
+      clearTimeout(timerExato)
+      exato?.bmp?.close?.()
+      exato = null
+    })
   }
 
   let pedidoDesenho = false
   function desenhar(forcar = false) {
-    if (!gl || !video || tocando) return
+    if (!gl || tocando) return
+    if (!video?.videoWidth) {   // vídeo leve ainda não pronto: o quadro do Gyroflow já pode aparecer
+      if (!antes && exato && exato.n === quadroN(pos)) gl.desenhar({ img: exato.bmp, modo: 1, cor: corAtiva })
+      return
+    }
     if (pedidoDesenho && !forcar) return
     pedidoDesenho = true
     // no próximo quadro de tela; se a janela estiver tapada/minimizada (rAF segurado), por tempo
@@ -108,7 +202,12 @@
     const corpo = () => {
       pedidoDesenho = false
       if (!video.videoWidth) return
-      const q = quadroEm(video.currentTime * 1000)
+      const t = tempoMostrado()
+      if (!antes && exato && exato.n === quadroN(t)) {   // o quadro do próprio Gyroflow (igual ao vídeo final)
+        gl.desenhar({ img: exato.bmp, modo: 1, cor: corAtiva })
+        return
+      }
+      const q = quadroEm(t)
       gl.desenhar({
         img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
         saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva,
@@ -119,17 +218,41 @@
   }
 
   // desenha já (sem esperar o próximo quadro de tela) — usado pelos testes de fidelidade
+  window.gfaExato = (ms, largura) => get('previa/exato', { id: clipe.id, ms, largura })   // só testes
+  window.gfaQuadro = () => tempoMostrado()
   window.gfaDesenharAgora = () => {
-    const q = quadroEm(video.currentTime * 1000)
+    const q = quadroEm(tempoMostrado())
     return gl?.desenhar({ img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
       saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva })
   }
 
   // ---- ir para um ponto
+  let alvoBusca = null
+  // avisa o núcleo que a prévia está em uso: o vídeo leve (que lê o mesmo original) pausa uns segundos
+  let ultimoAviso = 0
+  function mexendo() {
+    const agora = performance.now()
+    if (agora - ultimoAviso < 1500 || clipe.proxy) return
+    ultimoAviso = agora
+    get('previa/mexendo').catch(() => {})
+  }
+  function buscarNoVideo(seg) {
+    if (!video) return
+    mexendo()
+    if (video.seeking) { alvoBusca = seg; return }
+    video.currentTime = seg
+  }
+  function buscou() {
+    if (alvoBusca != null) { const s2 = alvoBusca; alvoBusca = null; video.currentTime = s2; return }
+    if (!temRVFC) tQuadro = null
+    desenhar()
+    pedirExato()
+  }
   function ir(ms) {
+    hsp = null
     pos = Math.max(0, Math.min(dur, ms))
     if (tocando) { parar(); }
-    if (video) video.currentTime = pos / 1000
+    buscarNoVideo(pos / 1000)
   }
 
   // ---- tocar
@@ -142,34 +265,33 @@
     raf = requestAnimationFrame(vai)
     setTimeout(vai, 34)
   }
+  // tocar: o vídeo leve toca e a placa de vídeo estabiliza cada quadro na hora (nada é renderizado)
+  function aoVivo() {
+    const t = tempoMostrado()
+    const q = quadroEm(t)
+    gl?.desenhar({
+      img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
+      saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva,
+    })
+  }
   async function tocar() {
     if (tocando) return parar()
-    if (antes) {          // original: o próprio vídeo leve toca liso
-      tocando = true
-      video.currentTime = pos / 1000
-      await video.play()
-      const passo = () => {
-        if (!tocando) return
-        pos = video.currentTime * 1000
-        gl?.desenhar({ img: video, modo: 2, cor: corAtiva })
-        if (video.ended || pos >= outMs) return parar()
-        agendar(passo)
-      }
-      agendar(passo)
-      return
-    }
+    if (!video?.videoWidth) return
+    clearTimeout(timerExato); pedidoExato++; buscandoExato = false
+    hsp = null
+    if (pos >= outMs - 50) pos = inMs
     tocando = true
-    preparando = true
-    try {
-      const r = await post('previa/tocar', { id: clipe.id, ini_ms: pos })
-      if (!tocando) { post('previa/parar', { token: r.token }); return }
-      sessao = { ...r, passo: Math.max(1, Math.round(r.fps / 30)), prox: 1, buffer: [], fim: false, t0: null, base: pos, mostrado: 0, buscando: 0 }
-      buscar()
-      agendar(passoTocar)
-    } catch (e) {
-      tocando = preparando = false
-      toast('Não consegui tocar: ' + e.message, 'erro')
+    mexendo()
+    video.currentTime = pos / 1000
+    try { await video.play() } catch { tocando = false; return }
+    const passo = () => {
+      if (!tocando) return
+      pos = video.currentTime * 1000
+      if (!temRVFC) aoVivo()
+      if (video.ended || pos >= outMs) return parar()
+      agendar(passo)
     }
+    agendar(passo)
   }
   async function buscar() {
     const s = sessao
@@ -228,6 +350,7 @@
       sessao = null
     }
     if (video) video.currentTime = pos / 1000   // volta para a prévia parada no mesmo ponto
+    pedirExato()
   }
   onDestroy(() => parar())
 
@@ -343,24 +466,40 @@
 
 <div class="visor" data-zona="visor" style:--r={razao}>
   <canvas bind:this={canvas}></canvas>
-  {#if clipe.proxy}
+  {#if fonteVideo}
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video bind:this={video} src={arquivo(clipe.proxy)} muted playsinline preload="auto"
-      onloadeddata={() => { video.currentTime = pos / 1000; desenhar() }} onseeked={() => desenhar()}></video>
+    <video bind:this={video} src={fonteVideo} muted playsinline preload="auto"
+      onloadeddata={() => { video.currentTime = pos / 1000; desenhar() }} onseeked={buscou}
+      onerror={() => { if (!clipe.proxy) originalFalhou = clipe.id }}></video>
   {/if}
   {#if erro}
     <!-- o erro fica sozinho no meio: sem o aviso de carregando por cima -->
-  {:else if !clipe.proxy}
+  {:else if !fonteVideo}
     <div class="aviso"><Helice tam={34} /><span>Preparando o vídeo leve para a prévia…</span></div>
+  {:else if !clipe.proxy}
+    <div class="aviso canto"><Helice tam={18} /><span>Mostrando o original · preparando o vídeo leve para a agulha correr mais lisa…</span></div>
   {:else if carregando || preparando}
     <div class="aviso canto"><Helice tam={18} /><span>{preparando ? 'Gyroflow preparando…' : 'Lendo o giro…'}</span></div>
   {/if}
   {#if erro}<div class="aviso erro">{erro}</div>{/if}
-  <div class="selo">{antes ? 'Original' : tocando ? 'Gyroflow ao vivo' : 'Prévia estabilizada'}{corAtiva ? ' · com cor' : ''}</div>
+  {#if hsp}
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video class="hsp" src={hsp.url} autoplay loop muted playsinline></video>
+    <button class="fechar-hsp" onclick={fecharHsp} title="Voltar para a prévia normal">
+      <Icone nome="x" tam={13} />
+    </button>
+  {/if}
+  {#if fazendoHsp}
+    <div class="aviso canto"><Helice tam={18} /><span>GoPro Player estabilizando 4 s…</span></div>
+  {/if}
+  <div class="selo" class:exato={exatoAqui || !!hsp}>
+    {#if hsp || (!antes && !tocando && exatoAqui)}<i class="pt"></i>{:else if buscandoExato && !antes && !tocando}<i class="pt gira"></i>{/if}
+    {hsp ? `HyperSmooth Pro (GoPro Player) · ${tempo(hsp.ini / 1000)}–${tempo(hsp.fim / 1000)}` : antes ? 'Original' : ehHsp ? 'Prévia aproximada do HyperSmooth Pro' : 'Prévia ao vivo'}{corAtiva ? ' · com cor' : ''}
+  </div>
 </div>
 
 <div class="controles">
-  <button class="play" onclick={tocar} disabled={!clipe.proxy} title="Tocar / pausar (espaço)">
+  <button class="play" onclick={tocar} disabled={!fonteVideo} title="Tocar / pausar (espaço)">
     <Icone nome={tocando ? 'pausa' : 'play'} tam={18} />
   </button>
   <span class="num t">{tempo(pos / 1000)} <span class="dim">/ {tempo(dur / 1000)}</span></span>
@@ -381,7 +520,13 @@
   <button class="mini mais" onclick={novoCorte} disabled={!dur} title="Novo corte começando na agulha (N). Cada corte sai num arquivo.">
     <Icone nome="mais" tam={13} /> Corte
   </button>
-  <button class="mini" class:on={antes} onclick={() => { antes = !antes; desenhar() }} title="Ver o original">Antes</button>
+  <button class="mini" class:on={antes} onclick={() => { antes = !antes; desenhar(); pedirExato() }} title="Ver o original">Antes</button>
+  {#if ehHsp && false}<!-- desligado: renderizava pelo GoPro Player, e a prévia é só ao vivo -->
+    <button class="mini" class:on={!!hsp} onclick={previaHsp} disabled={fazendoHsp}
+      title="O próprio GoPro Player estabiliza 4 s a partir da agulha (o Player aparece na frente uns segundos)">
+      {fazendoHsp ? 'Fazendo…' : 'Prévia HSP'}
+    </button>
+  {/if}
 </div>
 {#if trechos.length > 1}
   <div class="cortes">
@@ -407,7 +552,7 @@
   .visor { position: relative; aspect-ratio: var(--r, 16/9); width: min(100%, calc((100cqh - 92px) * var(--r, 1.78))); margin: 0 auto;
     transition: width 320ms var(--suave); border-radius: var(--r3); background: #000; overflow: hidden; border: 1px solid var(--linha); }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  video { display: none; }
+  video:not(.hsp) { display: none; }
   .aviso { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }
   .aviso.canto { inset: auto 12px 12px auto; flex-direction: row; background: rgba(0, 0, 0, .65); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 99px; font-size: 12px; }
   .aviso.erro { color: var(--erro); padding: 0 24px; text-align: center; }
@@ -416,6 +561,19 @@
   @keyframes gira { to { transform: rotate(360deg); } }
   .selo { position: absolute; left: 12px; top: 12px; font-size: 11.5px; font-weight: 700; color: var(--texto); background: rgba(0, 0, 0, .55);
     backdrop-filter: blur(8px); padding: 4px 10px; border-radius: 99px; }
+  video.hsp { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
+    border-radius: inherit; animation: aparecer var(--medio) ease-out; }
+  .fechar-hsp { position: absolute; right: 10px; top: 10px; width: 26px; height: 26px; border-radius: 50%;
+    display: grid; place-items: center; color: var(--texto); background: rgba(0, 0, 0, .55); border: 1px solid var(--linha2); }
+  .fechar-hsp:hover { background: rgba(0, 0, 0, .8); }
+  @keyframes aparecer { from { opacity: 0; } }
+  .selo { display: flex; align-items: center; gap: 6px; transition: color var(--medio); }
+  .selo.exato { color: #b9f6ff; }
+  .pt { width: 6px; height: 6px; border-radius: 50%; background: var(--ciano); box-shadow: 0 0 8px var(--ciano); }
+  .pt.gira { background: transparent; box-shadow: none; width: 9px; height: 9px; border: 1.5px solid var(--muted);
+    border-top-color: var(--ciano); animation: gira 700ms linear infinite; }
+  @keyframes gira { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .pt.gira { animation: none; } }
   .controles { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
   .play { width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--grad); color: #fff; display: grid; place-items: center;
     box-shadow: var(--sombra-viva); transition: transform var(--rapido) var(--mola); flex: none; }

@@ -39,7 +39,12 @@ class Visor:
         self._acorda = threading.Event()
         self._sessoes = {}          # reprodução pelo Gyroflow: token -> {...}
         self._dados = {}            # cache em memória dos dados da prévia
+        self._travas_dados = {}     # uma trava por conjunto de ajustes
+        self._mexendo_ate = 0.0     # a pessoa está tocando/pulando na prévia: o vídeo leve espera
         self._voo_falhou = {}       # clipe -> {"t", "msg", "pref"}: não insistir no que acabou de falhar
+        self._exato_lock = threading.Lock()   # quadro exato: só um Gyroflow por vez, o mais novo vence
+        self._exato_proc = None
+        self._exato_vez = 0
         PASTA.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._preparar_laco, daemon=True, name="proxies").start()
         threading.Thread(target=self._vigiar_sessoes, daemon=True, name="sessoes").start()
@@ -76,6 +81,15 @@ class Visor:
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
         if not fontes:
             return
+        try:   # o giro e o caminho primeiro (segundos): a prévia abre estabilizada antes do vídeo leve (minutos)
+            self.dados(cid)
+        except Exception:
+            pass
+        # decolagem e pouso também antes do vídeo leve (segundos, contra minutos num take longo)
+        try:
+            self._voo(cid, fontes)
+        except Exception:
+            pass
         k = _chave(c)
         mini = PASTA / f"{k}.jpg"
         prox = PASTA / f"{k}.mp4"
@@ -105,6 +119,11 @@ class Visor:
                 self.estado.mudar(cid, **novo)                     # novo a cada aviso e isso virava um laço
         self._voo(cid, fontes)
 
+    def mexendo(self):
+        """A prévia está tocando ou a agulha andou: o vídeo leve pausa por alguns segundos."""
+        self._mexendo_ate = time.monotonic() + 4.0
+        return {}
+
     def _rodar_leve(self, cmd):
         """Roda o ffmpeg do vídeo leve sem disputar a máquina com a estabilização: enquanto a fila estiver
         trabalhando ele fica congelado e continua de onde parou quando ela terminar. (No Windows de teste, um take
@@ -115,7 +134,10 @@ class Visor:
         parado = False
         try:
             while proc.poll() is None:
-                ocupada = any(c.get("estado") in RENDERIZANDO for c in self.estado.foto()["clipes"])
+                # parado enquanto a fila renderiza ou enquanto a pessoa mexe na prévia: o original de 5.3K
+                # sai do mesmo disco e do mesmo decodificador, e pular na agulha levava ~3 s com os dois juntos
+                ocupada = (time.monotonic() < getattr(self, "_mexendo_ate", 0.0)
+                           or any(c.get("estado") in RENDERIZANDO for c in self.estado.foto()["clipes"]))
                 if ocupada != parado and P.suspend(proc, ocupada):
                     parado = ocupada
                 time.sleep(0.5)
@@ -140,7 +162,8 @@ class Visor:
         try:
             exe = self._exe()
             src, _ = G.no_alcance(fontes[0], CACHE / f"previa_{cid}")
-            novo = G.achar_voo(G.giro(exe, src, estabilizado=False, acelerometro=True)) or dict(G.SEM_VOO)
+            novo = G.achar_voo(G.giro(exe, src, estabilizado=False, acelerometro=True),
+                                camera=c.get("camera")) or dict(G.SEM_VOO)
         except Exception as e:
             if not falha or falha["msg"] != str(e):   # a mesma falha só entra uma vez no histórico
                 log(f"{c['nome']}: não consegui achar a decolagem e o pouso ({e}).", "aviso")
@@ -180,6 +203,16 @@ class Visor:
         k = _chave(c, json.dumps(estab, sort_keys=True))
         if k in self._dados:
             return self._dados[k]
+        # o mesmo cálculo pedido duas vezes (a tela e a preparação) espera o primeiro em vez de refazer
+        with self._lock:
+            trava = self._travas_dados.setdefault(k, threading.Lock())
+        with trava:
+            if k in self._dados:
+                return self._dados[k]
+            return self._dados_calc(c, estab, k)
+
+    def _dados_calc(self, c, estab, k):
+        cid = c["id"]
         arq = PASTA / f"{k}.previa.json"
         if arq.exists():
             d = json.loads(arq.read_text(encoding="utf-8"))
@@ -191,9 +224,28 @@ class Visor:
         src, _ = G.no_alcance(fontes[0], area)
         info = c["info"]
         p, _ = G.preset(estab, self.estado.prefs, info, area, "x.mp4", src)
-        quadros = sorted(G.giro(exe, src, p), key=lambda x: x["frame"])
-        lente = self._lente(exe, src, p)
         ow, oh = tamanho_saida(info["largura"], info["altura"], estab.get("proporcao", "original"))
+        if estab.get("motor") == "flowfpv":
+            from . import motor as MO
+            from . import proprio as PR
+            c2 = PR.caminho(exe, src, estab, info, p)
+            r = MO.qn(MO.qmul(MO.conj(c2["org"]), c2["stab"]))
+            q = [[round(float(t), 3), round(float(a[0]), 7), round(float(a[1]), 7), round(float(-a[2]), 7),
+                  round(float(-a[3]), 7), round(float(f), 5)] for t, a, f in zip(c2["t"], r, c2["fov"])]
+            le = dict(c2["lente"])
+            umax, inv = MO.tabela_saida(le, estab.get("correcao_lente", 100))
+            if inv is not None:
+                le.update(u_max=umax, inversa=[round(float(x), 6) for x in inv])
+            d = {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
+                 "quadros": q, "lente": le, "proporcao": estab.get("proporcao", "original")}
+            arq.write_text(json.dumps(d), encoding="utf-8")
+            self._dados[k] = d
+            return d
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as ex:   # as duas perguntas ao Gyroflow ao mesmo tempo (~metade do tempo)
+            fq = ex.submit(G.giro, exe, src, p)
+            fl = ex.submit(self._lente, exe, src, p)
+            quadros, lente = sorted(fq.result(), key=lambda x: x["frame"]), fl.result()
         q = []
         for x in quadros:
             o, s = x.get("org_quat"), x.get("stab_quat")
@@ -291,6 +343,110 @@ class Visor:
                                 "cid": cid}
         return {"token": token, "fps": info.get("fps") or 30, "ini_ms": ini_ms,
                 "tamanho": [p["output"]["output_width"], p["output"]["output_height"]]}
+
+    def exato(self, cid, ms, largura=1080):
+        """O quadro do tempo `ms` renderizado pelo próprio Gyroflow (igual ao vídeo final), em PNG; ~0,8 s.
+        Fica guardado pelos ajustes; pedido novo cancela o anterior (a agulha andou)."""
+        c = self.estado.clipe(cid)
+        if not c:
+            raise KeyError(cid)
+        info = c["info"]
+        fps = info.get("fps") or 30
+        n = max(0, int(round(ms / 1000 * fps)))
+        largura = max(320, min(1920, int(largura) // 16 * 16))
+        estab = c["ajustes"]["estab"]
+        k = _chave(c, json.dumps(estab, sort_keys=True))
+        pasta = PASTA / "exatos" / k
+        alvo = pasta / f"{n:06d}_{largura}.png"
+        if alvo.exists():
+            return {"arquivo": str(alvo), "n": n}
+        with self._exato_lock:
+            ant = self._exato_proc
+            if ant and ant.poll() is None:
+                ant.kill()
+            self._exato_vez += 1
+            vez = self._exato_vez
+        exe = self._exe()
+        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+        area = CACHE / f"previa_{cid}"
+        src, _ = G.no_alcance(fontes[0], area)
+        tmp = CACHE / f"exato_{uuid.uuid4().hex[:8]}"
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            # começo no quadro n e meio quadro de duração: o Gyroflow entrega exatamente o quadro n (medido)
+            a = n / fps * 1000
+            p, _ = G.preset(estab, self.estado.prefs, info, tmp, "q_%05d.png", src, trecho=(a, a + 500 / fps),
+                            largura_max=largura)
+            p["output"].update(codec="PNG Sequence", audio=False)
+            for x in ("bitrate", "encoder_options", "codec_options"):
+                p["output"].pop(x, None)
+            proc = subprocess.Popen([exe, str(src), "--preset", json.dumps(p), "-f"], stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, **P.escondido())
+            with self._exato_lock:
+                self._exato_proc = proc
+            proc.wait(timeout=60)
+            if vez != self._exato_vez:
+                return {"cancelado": True}
+            pngs = sorted(tmp.glob("q_*.png"))
+            if not pngs:
+                raise RuntimeError("o Gyroflow não devolveu o quadro")
+            pasta.mkdir(parents=True, exist_ok=True)
+            pngs[0].replace(alvo)
+            self._limpar_exatos(pasta.parent)
+            return {"arquivo": str(alvo), "n": n}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def hsp(self, cid, ms, segundos=4.0):
+        """Prévia de verdade do HyperSmooth Pro: `segundos` a partir de `ms` passam pelo GoPro Player (o mesmo
+        caminho da exportação, com os ajustes do clipe) e voltam como um vídeo curto para tocar no editor.
+        Fica guardada pelos ajustes. O Player pisca na frente uns 3 s, como na exportação."""
+        from . import hsp as HSP
+        c = self.estado.clipe(cid)
+        if not c:
+            raise KeyError(cid)
+        if c.get("camera") != "GoPro" or not P.IS_MAC:
+            raise ValueError("o HyperSmooth Pro só funciona com vídeo de GoPro, no Mac")
+        if not HSP.instalado():
+            raise ValueError("o GoPro Player não está instalado")
+        if HSP._UM.locked():
+            raise ValueError("o GoPro Player está exportando um vídeo da fila agora; tente quando ele terminar")
+        info = c["info"]
+        dur = info["duracao"] * 1000
+        ini = max(0.0, min(float(ms), dur - segundos * 1000))
+        fim = min(dur, ini + segundos * 1000)
+        estab = c["ajustes"]["estab"]
+        k = _chave(c, json.dumps(estab, sort_keys=True))
+        pasta = PASTA / "hsp"
+        pasta.mkdir(parents=True, exist_ok=True)
+        alvo = pasta / f"{k}_{int(ini)}.mp4"
+        if alvo.exists():
+            return {"arquivo": str(alvo), "ini_ms": ini, "fim_ms": fim}
+        fonte = Path((c.get("brutos") or c.get("partes"))[0])
+        tmp = CACHE / f"hspprev_{uuid.uuid4().hex[:8]}"
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            pedaco = tmp / f"{fonte.stem}_previa.MP4"
+            a, b = HSP.cortar(fonte, pedaco, ini, fim)
+            saida = tmp / f"{fonte.stem}_previa_hsp.mp4"
+            HSP.estabilizar(pedaco, saida, estab, info, (b - a) / 1000, mbps=40)
+            if not saida.exists():
+                raise RuntimeError("o GoPro Player não devolveu a prévia")
+            shutil.move(str(saida), str(alvo))
+            for f in sorted(pasta.glob("*.mp4"), key=lambda f: f.stat().st_mtime)[:-12]:   # só cache
+                f.unlink(missing_ok=True)
+            return {"arquivo": str(alvo), "ini_ms": a, "fim_ms": b}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _limpar_exatos(self, raiz, guardar=400):
+        """Os quadros exatos são só cache: fica no máximo `guardar` (os mais novos)."""
+        try:
+            fs = sorted(raiz.glob("*/*.png"), key=lambda f: f.stat().st_mtime)
+            for f in fs[:-guardar]:
+                f.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def quadro(self, token, n):
         """Caminho do PNG n (1..) se já estiver pronto; None se ainda não; False se acabou."""

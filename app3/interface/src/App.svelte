@@ -76,6 +76,8 @@
     app.tela = 'projeto'
     if (z === 'visor' && r.existentes?.length) app.clipeAberto = r.existentes[0]
   }
+  // o vídeo aberto pertence à tela do projeto: saiu dela (menu, atalho…), ele fecha
+  $effect(() => { if (app.tela !== 'projeto' && app.clipeAberto) app.clipeAberto = null })
 </script>
 
 <svelte:window ondragover={sobre} ondragleave={sai} ondrop={solta} />
@@ -84,7 +86,7 @@
   <aside>
     <div class="marca" class:voando={fase === 'logo' || fase === 'voa'}>
       <span class="pouso" bind:this={pouso}><Logo tam={36} /></span>
-      <div><b>Flow<i>FPV</i></b><span class="dim">by Paroneto</span></div>
+      <div><b>Flow<i>FPV</i>{#if app.teste}<span class="teste">Teste</span>{/if}</b><span class="dim">by Paroneto</span></div>
     </div>
     <div class="modo">
       <Seg viva cheio rotulo="Modo de trabalho" valor={manual ? 'manual' : 'automatico'} onchange={mudarModo}
@@ -94,7 +96,7 @@
     <div class="caps rot-nav">Menu</div>
     <nav>
       {#each NAV as [k, txt, ic]}
-        <button class:on={app.tela === k} onclick={() => (app.tela = k)}>
+        <button class:on={app.tela === k} onclick={() => { app.clipeAberto = null; app.tela = k }}>
           <Icone nome={ic} /><span>{txt}</span>
           {#if k === 'projeto' && trabalhando}<em class="num">{trabalhando}</em>{/if}
         </button>
@@ -102,7 +104,7 @@
       <i class="ind" aria-hidden="true" style:transform="translateY({Math.max(0, NAV.findIndex((n) => n[0] === app.tela)) * 40}px)"></i>
     </nav>
     {#if proj}
-      <button class="proj-atual" onclick={() => (app.tela = 'projeto')} title={proj.exportar || proj.pasta}>
+      <button class="proj-atual" onclick={() => { app.clipeAberto = null; app.tela = 'projeto' }} title={proj.exportar || proj.pasta}>
         <span class="pi"><Icone nome="pasta" tam={16} /></span>
         <span class="pt"><span class="caps">Salvando em</span><b>{proj.nome}</b></span>
         <span class="ps"><Icone nome="seta" tam={14} /></span>
@@ -152,6 +154,8 @@
 {/if}
 
 <style>
+  .teste { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 9.5px; font-weight: 800;
+    letter-spacing: .06em; text-transform: uppercase; color: #1a1300; background: #ffcf4a; vertical-align: 1px; }
   .app { display: grid; grid-template-columns: 232px 1fr; height: 100vh; }
   aside { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 18px 12px 14px; border-right: 1px solid var(--linha);
     background: linear-gradient(180deg, #0f1218, var(--bg2) 40%); }

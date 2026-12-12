@@ -7,8 +7,10 @@ from pathlib import Path
 from . import excluir as EX
 from . import gyro as G
 from . import hsp as HSP
+from . import proprio as PR
+from . import cor as COR
 from . import plataforma as P
-from .base import HISTORICO, eventos, garantir_pastas, log
+from .base import HISTORICO, TESTE, eventos, garantir_pastas, log
 from .estado import Estado
 
 
@@ -60,9 +62,9 @@ class Nucleo:
         if rota == "foto":
             f = self.estado.foto()
             exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
-            f.update(fila=self.fila.foto(), versao=VERSAO, plataforma="mac" if P.IS_MAC else "windows",
+            f.update(fila=self.fila.foto(), versao=VERSAO, teste=TESTE, plataforma="mac" if P.IS_MAC else "windows",
                      cartoes=list(self.cartoes.pendentes.values()) if self.cartoes else [],
-                     atualizacao=self.atualizacao.nova, hsp=HSP.situacao(),
+                     atualizacao=None if TESTE else self.atualizacao.nova, hsp=HSP.situacao(), flowfpv=PR.disponivel(), luts=COR.meus_luts(),
                      gyro={"achou": bool(exe), "loja": bool(exe) and P.gyroflow_da_loja(exe)})
             return f
         if rota == "hsp":
@@ -71,6 +73,10 @@ class Nucleo:
             return {"linhas": ultimas_linhas(int((q.get("n") or ["300"])[0]))}
         if rota == "previa/dados":
             return self.visor.dados(q["id"][0])
+        if rota == "previa/mexendo":
+            return self.visor.mexendo()
+        if rota == "previa/exato":
+            return self.visor.exato(q["id"][0], float(q["ms"][0]), int((q.get("largura") or ["1080"])[0]))
         if rota == "previa/lut":
             p = json.loads(q["p"][0]) if q.get("p") else None
             return self.visor.lut(q["id"][0], p, int((q.get("n") or ["33"])[0])) or {}
@@ -88,6 +94,9 @@ class Nucleo:
             return e.criar_projeto(_texto(d, "nome"), d.get("pasta"))
         if rota == "projetos/ativar":
             return e.ativar(d["id"])
+        if rota == "cor/lut":             # carrega um .cube da pessoa
+            from . import cor as COR
+            return {"nome": COR.carregar_lut(d["caminho"]), "luts": COR.meus_luts()}
         if rota == "clipes/ajustar":       # vale para o clipe na hora (a interface mostra o aviso)
             return e.ajustar_clipe(d["id"], d["ajustes"])
         if rota == "clipes/aplicar_todos":
@@ -111,6 +120,10 @@ class Nucleo:
             return f.mover(d["id"], int(d["posicao"]))
         if rota == "padrao":
             return e.ajustar_padrao(d["ajustes"])
+        if rota == "predef/salvar":
+            return e.salvar_predef(_texto(d, "nome"), d.get("motor"), d.get("estab"))
+        if rota == "predef/apagar":
+            return e.apagar_predef(d["id"])
         if rota == "prefs":
             r = e.ajustar_prefs(d["prefs"])
             if "gyroflow" in d["prefs"]:      # trocaram o Gyroflow: refaz o que tinha falhado por causa dele
@@ -133,6 +146,8 @@ class Nucleo:
                                                   bool(d.get("iniciar", True)))
         if rota == "previa/tocar":
             return self.visor.tocar(d["id"], float(d.get("ini_ms") or 0), int(d.get("largura") or 640))
+        if rota == "previa/hsp":
+            return self.visor.hsp(d["id"], float(d.get("ms") or 0))
         if rota == "previa/parar":
             return self.visor.parar(d["token"])
         if rota == "previa/preparar":

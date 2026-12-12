@@ -23,13 +23,16 @@ int main(int argc, char **argv) {
 
     const char *casa = getenv("HOME");
     if (casa) {
-        static const char *ferramentas[] = {"ffmpeg", "ffprobe", "mp4_merge", "corgpu"};
+        static const char *ferramentas[] = {"ffmpeg", "ffprobe", "mp4_merge", "corgpu", "estabgpu"};
         snprintf(a, T, "%s/Library/Application Support/GyroflowAuto", casa); mkdir(a, 0755);
-        snprintf(a, T, "%s/Library/Application Support/GyroflowAuto/bin", casa); mkdir(a, 0755);
-        for (int i = 0; i < 4; i++) {
+        // a cópia de teste ("FlowFPV Teste", com o arquivo app3/TESTE) usa atalhos só dela: não mexe nos do app normal
+        snprintf(a, T, "%s/app3/TESTE", rec);
+        const char *pasta = access(a, F_OK) == 0 ? "bin_teste" : "bin";
+        snprintf(a, T, "%s/Library/Application Support/GyroflowAuto/%s", casa, pasta); mkdir(a, 0755);
+        for (int i = 0; i < (int)(sizeof ferramentas / sizeof *ferramentas); i++) {
             snprintf(a, T, "%s/bin/%s", rec, ferramentas[i]);
             if (access(a, F_OK) != 0) continue;
-            snprintf(b, T, "%s/Library/Application Support/GyroflowAuto/bin/%s", casa, ferramentas[i]);
+            snprintf(b, T, "%s/Library/Application Support/GyroflowAuto/%s/%s", casa, pasta, ferramentas[i]);
             unlink(b);
             symlink(a, b);
         }

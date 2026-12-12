@@ -14,6 +14,32 @@ from .base import DADOS, LUTS, log  # noqa: F401  (LUTS também é usado pelo vi
 from .midia import FFMPEG, FFPROBE, taxa_mbps
 
 LUT_CAMERA = {"DJI": "dlogm_rec709.cube", "GoPro": "gplog_rec709.cube"}
+MEUS = DADOS / "luts" / "meus"   # LUTs carregados pela pessoa
+LK.PASTA_MEUS = MEUS
+
+
+def meus_luts():
+    return sorted(f.name for f in MEUS.glob("*.cube")) if MEUS.exists() else []
+
+
+def carregar_lut(caminho):
+    """Copia um .cube da pessoa para a pasta do app (fica valendo mesmo se o original sumir). Devolve o nome."""
+    import re
+    src = Path(caminho)
+    if src.suffix.lower() != ".cube" or not src.is_file():
+        raise ValueError("escolha um arquivo .cube")
+    try:
+        n, dados, _, _ = LK.ler_cube(src)
+    except (AssertionError, ValueError, UnicodeError):
+        raise ValueError("este .cube não é um LUT 3D que eu consiga ler")
+    if n < 2 or n > 129:
+        raise ValueError("tamanho de LUT fora do comum")
+    MEUS.mkdir(parents=True, exist_ok=True)
+    nome = re.sub(r"[^\w\- .()]+", "_", src.stem).strip() or "LUT"
+    destino = MEUS / f"{nome}.cube"
+    destino.write_bytes(src.read_bytes())
+    log(f"LUT carregado: {destino.name} ({n}³).")
+    return destino.name
 
 
 _LUT = threading.Lock()

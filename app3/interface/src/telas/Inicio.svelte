@@ -4,6 +4,7 @@
   import { luz } from '../lib/efeitos.js'
   import CartaoModo from '../comp/CartaoModo.svelte'
   import CartaoAviso from '../comp/CartaoAviso.svelte'
+  import FluxoAuto from '../comp/FluxoAuto.svelte'
   import Progresso from '../comp/Progresso.svelte'
   import Botao from '../comp/Botao.svelte'
   import Icone from '../comp/Icone.svelte'
@@ -20,13 +21,22 @@
   const ordenados = $derived([...app.projetos].sort((a, b) => (b.criado || 0) - (a.criado || 0)))
   const recentes = $derived(todos ? ordenados : ordenados.slice(0, 8))
   const manual = $derived(app.prefs.modo === 'manual')
+  // modo automático: o fluxo animado mostra em que pé está (esperando, cartão plugado, trabalhando, acabou)
+  let acabou = $state(false), tAcabou = 0, tinha = false
+  $effect(() => {
+    const agora = atuais.length > 0
+    if (tinha && !agora) { acabou = true; clearTimeout(tAcabou); tAcabou = setTimeout(() => (acabou = false), 12000) }
+    if (agora) acabou = false
+    tinha = agora
+  })
+  const fase = $derived(atuais.length ? 'trabalhando' : app.cartoes.length ? 'cartao' : acabou ? 'pronto' : 'espera')
   const hora = new Date().getHours()
   const saudacao = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'
 </script>
 <div class="tela">
   <header>
     <div class="caps">{saudacao}</div>
-    <h1>Pronto para estabilizar</h1>
+    <h1>{manual ? 'Pronto para estabilizar' : fase === 'trabalhando' ? 'Estabilizando sozinho' : fase === 'cartao' ? 'Cartão conectado' : 'Esperando o cartão'}</h1>
     <p class="muted">Plugue o cartão da GoPro ou da DJI O4 Pro, ou arraste vídeos para cá.</p>
   </header>
 
@@ -43,8 +53,12 @@
       </div>
       <CartaoModo tam="g" />
     </div>
-    {#each app.cartoes as c (c.id)}<CartaoAviso cartao={c} dentro />{:else}
-      <div class="espera"><i></i>Nenhum cartão conectado. {manual ? 'No modo manual os vídeos entram no projeto e esperam você.' : 'No modo automático ele começa sozinho depois da contagem.'}</div>
+    {#if !manual}
+      <FluxoAuto {fase} pct={atuais[0]?.progresso?.pct ?? null} nome={atuais[0]?.nome || ''}
+        motor={atuais[0]?.ajustes?.estab?.motor === 'hsp' ? 'HyperSmooth Pro' : 'Gyroflow'} />
+    {/if}
+    {#each app.cartoes as c (c.id)}<CartaoAviso cartao={c} dentro />{:else}{#if manual}
+      <div class="espera"><i></i>Nenhum cartão conectado. {manual ? 'No modo manual os vídeos entram no projeto e esperam você.' : 'No modo automático ele começa sozinho depois da contagem.'}</div>{/if}
     {/each}
   </section>
 

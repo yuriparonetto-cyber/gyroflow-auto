@@ -9,17 +9,18 @@
   import Toggle from './Toggle.svelte'
   const x = $derived(app.excluir)
   const proj = $derived(x?.tipo === 'projeto')
-  const qtd = $derived(proj ? clipesDe(x.id).length : 1)
+  const varios = $derived(x?.tipo === 'clipes')     // vários vídeos selecionados: { tipo: 'clipes', ids, nome }
+  const qtd = $derived(proj ? clipesDe(x.id).length : varios ? x.ids.length : 1)
   let arquivos = $state(false)
   let indo = $state(false)
   $effect(() => { if (x) { arquivos = false; indo = false } })
   const fechar = () => { if (!indo) app.excluir = null }
   async function excluir() {
-    const { id, nome } = x
+    const { id, ids, nome } = x
     const eraProjeto = proj, lixo = arquivos
     indo = true
     try {
-      const r = await post(eraProjeto ? 'projetos/remover' : 'clipes/remover', { id, arquivos: lixo })
+      const r = await post(eraProjeto ? 'projetos/remover' : 'clipes/remover', ids ? { ids, arquivos: lixo } : { id, arquivos: lixo })
       if (app.clipeAberto && !app.clipes[app.clipeAberto]) app.clipeAberto = null
       if (eraProjeto && !app.projetos.some((p) => p.id === app.ativo)) app.tela = 'inicio'
       if (r.falhas?.length) toast(`${nome} saiu do app, mas ${r.falhas.length} arquivo(s) não foram para o Lixo e continuam na pasta.`, 'erro', null, 9)
@@ -40,14 +41,14 @@
     <div class="ic"><Icone nome="lixo" tam={22} /></div>
     <h2>Excluir {proj ? 'o projeto ' : ''}{x.nome}?</h2>
     <p class="muted">
-      {#if proj}O projeto e {qtd === 1 ? 'o vídeo dele saem' : `os ${qtd} vídeos dele saem`} do app, com os ajustes.{:else}O vídeo sai do projeto, com os ajustes dele.{/if}
+      {#if proj}O projeto e {qtd === 1 ? 'o vídeo dele saem' : `os ${qtd} vídeos dele saem`} do app, com os ajustes.{:else if varios}Os {qtd} vídeos saem do projeto, com os ajustes deles.{:else}O vídeo sai do projeto, com os ajustes dele.{/if}
       Se algo estiver estabilizando, para na hora.
     </p>
     <div class="op">
       <div>
         <b>Mandar os arquivos para o Lixo</b>
         <div class="muted">
-          {#if arquivos}Vão para o Lixo {proj ? 'os estabilizados e as cópias' : 'o estabilizado e a cópia'} em BRUTOS. Se o cartão já foi apagado, essa cópia é o seu original.{:else}Os arquivos continuam na pasta.{/if}
+          {#if arquivos}Vão para o Lixo {proj || varios ? 'os estabilizados e as cópias' : 'o estabilizado e a cópia'} em BRUTOS. Se o cartão já foi apagado, essa cópia é o seu original.{:else}Os arquivos continuam na pasta.{/if}
           O cartão e os vídeos que você arrastou não são tocados.
         </div>
       </div>
