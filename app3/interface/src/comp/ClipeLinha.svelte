@@ -5,6 +5,7 @@
   import Etiqueta from './Etiqueta.svelte'
   import Progresso from './Progresso.svelte'
   import Icone from './Icone.svelte'
+  import Tira from './Tira.svelte'
   let { clipe, indice = 0, onabrir, selecionado = false, marcado = false, marcando = false, onmarcar } = $props()
   const ativo = $derived(ATIVOS.includes(clipe.estado) && clipe.estado !== 'na_fila')
   const pct = $derived(clipe.progresso?.pct ?? null)
@@ -27,6 +28,7 @@
   <div class="mini" style:--c={ESTADOS[clipe.estado]?.cor}>
     {#if clipe.miniatura}<img src={arquivo(clipe.miniatura)} alt="" loading="lazy" />
     {:else}<Icone nome={clipe.camera === 'DJI' ? 'giro' : 'camera'} tam={16} traco={1.5} />{/if}
+    {#if clipe.tira}<Tira src={clipe.tira} aspecto={(info.largura || 16) / (info.altura || 9)} />{/if}
   </div>
   <div class="nome">
     <b title={clipe.nome}>{clipe.nome}</b>
@@ -67,7 +69,7 @@
   .linha:hover { background: var(--surf); border-color: var(--linha); }
   .selecionado { border-color: var(--violeta); background: var(--surf); }
   .marcado { background: rgba(34, 211, 238, .07); border-color: rgba(34, 211, 238, .45); }
-  .mini { width: 100%; aspect-ratio: 16 / 10; border-radius: 7px; overflow: hidden; display: grid; place-items: center; color: var(--dim);
+  .mini { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: 7px; overflow: hidden; display: grid; place-items: center; color: var(--dim);
     background: var(--surf2); box-shadow: 0 0 0 1px var(--linha); }
   .mini img { width: 100%; height: 100%; object-fit: cover; }
   .nome { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

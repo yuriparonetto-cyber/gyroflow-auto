@@ -4,6 +4,7 @@
   import Etiqueta from './Etiqueta.svelte'
   import Progresso from './Progresso.svelte'
   import Icone from './Icone.svelte'
+  import Tira from './Tira.svelte'
   import { luz } from '../lib/efeitos.js'
   // marcado = na seleção (vários vídeos); marcando = já há algo marcado: o clique só marca e desmarca
   let { clipe, indice = 0, onabrir, selecionado = false, marcado = false, marcando = false, onmarcar } = $props()
@@ -19,6 +20,7 @@
   const razao = $derived(PROP[aj.estab?.proporcao] ?? ((clipe.info?.largura || 16) / (clipe.info?.altura || 9)))
   const CAIXA = 16 / 10
   const tamQuadro = $derived(razao >= CAIXA ? { w: 100, h: (CAIXA / razao) * 100 } : { w: (razao / CAIXA) * 100, h: 100 })
+  let passando = $state(false), pos = $state(0)   // mouse correndo a miniatura
   const podeIniciar = $derived(['novo', 'desatualizado', 'erro', 'cancelado'].includes(clipe.estado))
 </script>
 <div class="clipe" use:luz data-clipe={clipe.id} class:selecionado class:marcado class:marcando role="button" tabindex="0" style:--i={indice}
@@ -37,7 +39,8 @@
         <img src={arquivo(clipe.miniatura)} alt="" loading="lazy" />
       </div>
     {:else}<div class="cam"><Icone nome={clipe.camera === 'DJI' ? 'giro' : 'camera'} tam={22} traco={1.5} /></div>{/if}
-    <span class="dur num">{tempo(clipe.info?.duracao)}</span>
+    {#if clipe.tira}<Tira src={clipe.tira} aspecto={(clipe.info?.largura || 16) / (clipe.info?.altura || 9)} caixa={tamQuadro} bind:ativo={passando} bind:pos />{/if}
+    <span class="dur num" class:passando>{passando ? tempo(pos * (clipe.info?.duracao || 0)) : tempo(clipe.info?.duracao)}</span>
     {#if aj.estab?.proporcao && aj.estab.proporcao !== 'original'}<span class="prop">{aj.estab.proporcao}</span>{/if}
     {#if aj.cor?.ativa}<span class="cor">COR</span>{/if}
     {#if aj.corte?.trechos?.length > 1}<span class="cortes" title="Sai em {aj.corte.trechos.length} arquivos">{aj.corte.trechos.length} cortes</span>{/if}
@@ -79,7 +82,8 @@
   @keyframes aparece { from { opacity: 0; } }
   .dur, .prop, .cor, .cortes { z-index: 1; position: absolute; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
     background: rgba(0, 0, 0, .55); backdrop-filter: blur(6px); color: var(--texto); }
-  .dur { right: 8px; bottom: 8px; }
+  .dur { right: 8px; bottom: 10px; }
+  .dur.passando { background: rgba(255, 255, 255, .92); color: #0b0b10; }
   .prop { left: 8px; bottom: 8px; color: var(--ciano); }
   .cor { left: 8px; top: 8px; color: #fff; background: var(--grad); }
   .cortes { right: 8px; top: 8px; color: var(--texto); }

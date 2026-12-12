@@ -27,10 +27,10 @@ def _em_uso(estado):
 def _limpar(estado, clipes, projetos, arquivos):
     """Depois que os clipes saíram do estado. Devolve quantos foram para o Lixo e os que não deu."""
     usados = _em_uso(estado)
-    leves = {c.get(k) for c in estado.foto()["clipes"] for k in ("proxy", "miniatura")}
+    leves = {c.get(k) for c in estado.foto()["clipes"] for k in ("proxy", "miniatura", "tira")}
     foram, falhas = 0, []
     for c in clipes:
-        for k in ("proxy", "miniatura"):   # vídeo leve da prévia: é só cache do app
+        for k in ("proxy", "miniatura", "tira"):   # vídeo leve da prévia: é só cache do app
             f = c.get(k)
             if f and f not in leves and Path(f).parent == DADOS / "proxies":
                 try:

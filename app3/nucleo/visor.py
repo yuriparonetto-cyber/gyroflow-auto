@@ -16,10 +16,12 @@ from . import look as LK
 from . import plataforma as P
 from . import previa as PV
 from .base import CACHE, DADOS, eventos, log
-from .midia import FFMPEG, tamanho_saida
+from .midia import FFMPEG, ler_info, tamanho_saida
 
 PASTA = DADOS / "proxies"
 LARGURA_PROXY = 960
+TIRA_N = 60       # quadros da tira de passar o mouse na miniatura
+TIRA_L = 240      # largura de cada um (px)
 VOO_DE_NOVO_S = 60     # decolagem/pouso falhou: só tenta de novo depois disso (ou se trocarem o Gyroflow nos ajustes)
 RENDERIZANDO = {"juntando", "analisando", "estabilizando", "aplicando_cor"}   # a fila está usando a máquina
 SEM_GYROFLOW = "o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app"
@@ -48,8 +50,8 @@ class Visor:
         PASTA.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._preparar_laco, daemon=True, name="proxies").start()
         threading.Thread(target=self._vigiar_sessoes, daemon=True, name="sessoes").start()
-        for c in estado.foto()["clipes"]:   # clipes antigos sem miniatura/proxy
-            if not c.get("proxy") or not Path(c["proxy"]).exists():
+        for c in estado.foto()["clipes"]:   # clipes antigos sem miniatura/proxy/tira
+            if any(not c.get(x) or not Path(c[x]).exists() for x in ("proxy", "tira")):
                 self.preparar(c["id"])
 
     # ------------------------------------------------------------ proxy + miniatura (em segundo plano)
@@ -99,6 +101,10 @@ class Visor:
                             "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", str(mini)], capture_output=True)
             if mini.exists():
                 self.estado.mudar(cid, miniatura=str(mini))
+        try:   # tira de passar o mouse na miniatura (segundos): antes do vídeo leve (minutos)
+            self._tira(cid, c, fontes, PASTA / f"{k}.tira.jpg")
+        except Exception:
+            pass
         if not prox.exists():
             tmp = prox.with_suffix(".part.mp4")
             enc = (["-c:v", "h264_videotoolbox", "-b:v", "8M"] if P.IS_MAC else
@@ -118,6 +124,27 @@ class Visor:
             if any(atual.get(k) != v for k, v in novo.items()):   # sem mudança, sem aviso: a interface pede de
                 self.estado.mudar(cid, **novo)                     # novo a cada aviso e isso virava um laço
         self._voo(cid, fontes)
+
+    def _tira(self, cid, c, fontes, alvo):
+        """Tira de quadros para passar o mouse na miniatura (como no Resolve): TIRA_N quadros espalhados pelo
+        vídeo, lado a lado num JPG só. Lê só os quadros-chave do original: ~6 s num voo de 4 min, uma vez."""
+        if not alvo.exists():
+            dur = sum(float((ler_info(str(f)) or {}).get("duracao") or 0) for f in fontes) if len(fontes) > 1 else \
+                float((c.get("info") or {}).get("duracao") or 0)
+            if dur <= 0:
+                return
+            tmp = alvo.with_suffix(".part.jpg")
+            entrada = ["-i", str(fontes[0])] if len(fontes) == 1 else \
+                ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, _chave(c))]
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-skip_frame", "nokey",
+                            *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []), *entrada, "-an",
+                            "-vf", f"fps={TIRA_N}/{dur:.3f},scale={TIRA_L}:-2,tile={TIRA_N}x1", "-frames:v", "1",
+                            "-q:v", "5", "-f", "image2", str(tmp)], capture_output=True, **P.prioridade_baixa())
+            if not tmp.exists():
+                return
+            tmp.replace(alvo)
+        if (self.estado.clipe(cid) or {}).get("tira") != str(alvo):
+            self.estado.mudar(cid, tira=str(alvo))
 
     def mexendo(self):
         """A prévia está tocando ou a agulha andou: o vídeo leve pausa por alguns segundos."""
