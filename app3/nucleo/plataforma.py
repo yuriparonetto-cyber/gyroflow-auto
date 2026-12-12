@@ -509,14 +509,16 @@ def suspend(proc, pausar=True):
 
 def manter_acordado(segundos=90):
     """Impede o computador de dormir pelos próximos ~segundos (chame de novo enquanto houver trabalho).
+    A tela também fica acesa: com ela apagada o sistema bloqueia a sessão, e com a sessão bloqueada a placa de
+    vídeo pode parar o Gyroflow no meio (o vídeo recomeçava do zero).
     Mac: caffeinate. Windows: zera o contador de inatividade (SetThreadExecutionState)."""
     try:
         if IS_MAC:
-            subprocess.Popen(["caffeinate", "-i", "-m", "-s", "-t", str(int(segundos))],
+            subprocess.Popen(["caffeinate", "-d", "-i", "-m", "-s", "-t", str(int(segundos))],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif IS_WIN:
             import ctypes
-            ctypes.windll.kernel32.SetThreadExecutionState(0x00000001)  # ES_SYSTEM_REQUIRED
+            ctypes.windll.kernel32.SetThreadExecutionState(0x00000001 | 0x00000002)  # SYSTEM + DISPLAY_REQUIRED
     except Exception:
         pass
 
