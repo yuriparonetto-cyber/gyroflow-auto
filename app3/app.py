@@ -4,8 +4,13 @@ Liga o núcleo (cartões, fila, Gyroflow) e o servidor local; abre a janela do a
   python3 app.py               abre o app
   python3 app.py --sem-janela  só o núcleo (mostra o endereço para abrir no navegador)
 """
-import json
 import os
+# a biblioteca de contas que vai no app (OpenBLAS) dá resultados errados quando várias partes do app fazem contas
+# ao mesmo tempo com ela em vários núcleos (dois vídeos estabilizando juntos): um núcleo por conta, o paralelismo
+# já vem do próprio app. Precisa valer antes de o numpy ser carregado.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+import json
 import signal
 import sys
 import threading

@@ -223,13 +223,18 @@ def _fator_banda(n, w2, w3, rho, kd=3):
         return None
     if len(_BANDA) > 12:
         _BANDA.clear()
-    # a mesma matriz da versão densa; só a faixa vai para a LAPACK
-    Dn2 = np.diff(np.eye(n), 2, axis=0)
-    Dn3 = np.diff(np.eye(n), 3, axis=0)
-    M = (1.0 + rho) * np.eye(n) + w2 * Dn2.T @ Dn2 + w3 * Dn3.T @ Dn3
+    # a mesma matriz da versão densa, montada direto na faixa (sem multiplicar matrizes cheias: além de mais
+    # leve, não passa pela biblioteca de contas, que errava quando dois vídeos calculavam ao mesmo tempo)
     AB = np.zeros((kd + 1, n), order="F")
-    for d in range(kd + 1):            # diagonal d acima da principal: AB[kd-d, j] = M[j-d, j]
-        AB[kd - d, d:] = np.diagonal(M, d)
+    AB[kd] = 1.0 + rho
+    for peso, coef in ((w2, (1.0, -2.0, 1.0)), (w3, (-1.0, 3.0, -3.0, 1.0))):
+        m = n - len(coef) + 1          # linhas do operador de diferença
+        if m <= 0:
+            continue
+        for a in range(len(coef)):     # cada linha r soma coef[a]*coef[b] em M[r+a, r+b]
+            for b in range(a, len(coef)):
+                d = b - a              # diagonal d acima da principal: AB[kd-d, j] = M[j-d, j]
+                AB[kd - d, b:b + m] += peso * coef[a] * coef[b]
     c = _ct.c_int
     info = c(0)
     _LAPACK.dpbtrf_(_ct.byref(_ct.c_char(b"U")), _ct.byref(c(n)), _ct.byref(c(kd)),

@@ -205,7 +205,8 @@ def giro(exe, src_no_alcance: Path, p=None, estabilizado=True, timeout=300, acel
     if p is not None:
         cmd += ["--preset", json.dumps(p)]
     v = "true" if estabilizado else "false"
-    cmd += ["--export-metadata", f"3:{saida}", "--export-metadata-fields", CAMPOS_GIRO % ("true" if acelerometro else "false", v, v)]
+    cmd += ["--export-metadata", f"3:{saida}", "--export-metadata-fields", CAMPOS_GIRO % ("true" if acelerometro else "false", v, v),
+            "-f"]   # -f: o que sobrou de uma estabilização interrompida não barra a leitura (file_exists)
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout, **P.escondido())
         if not saida.exists():
@@ -222,7 +223,7 @@ def giro_bruto(exe, src_no_alcance: Path, timeout=600):
     saida = _rascunho(src_no_alcance) / (src_no_alcance.stem + f".bruto{uuid.uuid4().hex[:10]}.json")
     campos = '{"original": {"gyroscope": false, "accelerometer": false, "quaternion": true}, "stabilized": {}, "zooming": {}}'
     try:
-        subprocess.run([exe, str(src_no_alcance), "--export-metadata", f"2:{saida}", "--export-metadata-fields", campos],
+        subprocess.run([exe, str(src_no_alcance), "--export-metadata", f"2:{saida}", "--export-metadata-fields", campos, "-f"],
                        capture_output=True, timeout=timeout, **P.escondido())
         if not saida.exists():
             return None
@@ -277,7 +278,7 @@ def projeto_lente(exe, src_no_alcance: Path, p: dict, timeout=300):
     ao_lado = src_no_alcance.parent / (nome + ".gyroflow")   # algumas versões gravam junto do vídeo
     limpar = not _dentro(src_no_alcance) and not _selo(src_no_alcance)   # lendo do cartão: não deixa rastro nele
     try:
-        subprocess.run([exe, str(src_no_alcance), "--preset", json.dumps(q), "--export-project", "1"],
+        subprocess.run([exe, str(src_no_alcance), "--preset", json.dumps(q), "--export-project", "1", "-f"],
                        capture_output=True, timeout=timeout, **P.escondido())
         return PV.carregar_projeto(proj if proj.exists() or not ao_lado.exists() else ao_lado)
     finally:
