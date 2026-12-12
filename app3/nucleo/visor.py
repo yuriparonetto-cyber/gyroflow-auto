@@ -27,10 +27,55 @@ RENDERIZANDO = {"juntando", "analisando", "estabilizando", "aplicando_cor"}   # 
 SEM_GYROFLOW = "o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app"
 
 
-def _chave(c, extra=""):
+class FonteAusente(RuntimeError):
+    """O vídeo original não está acessível (cartão ou HD desconectado): mensagem que a pessoa entende."""
+
+
+def _ausente(c):
     f = Path((c.get("brutos") or c.get("partes"))[0])
-    st = f.stat()
-    return hashlib.md5(f"{f}|{st.st_size}|{st.st_mtime}|{extra}".encode()).hexdigest()[:14]
+    partes = f.parts
+    onde = f"no cartão “{partes[2]}”" if len(partes) > 2 and partes[1] == "Volumes" else "numa pasta"
+    msg = (f"O vídeo original está {onde}, que não está conectado. Conecte de novo para ver a prévia "
+           "e mudar os ajustes.")
+    if any(Path(s).exists() for s in (c.get("saidas") or [])):
+        msg += " O vídeo estabilizado continua na pasta do projeto."
+    return FonteAusente(msg)
+
+
+def _impressao(c):
+    """Tamanho e data do original: do arquivo, ou os guardados no clipe (cartão tirado)."""
+    f = Path((c.get("brutos") or c.get("partes"))[0])
+    try:
+        st = f.stat()
+        return f, st.st_size, st.st_mtime
+    except OSError:
+        fs = c.get("fonte_st") or _recuperar_impressao(c, f)
+        if not fs:
+            raise _ausente(c) from None
+        return f, fs[0], fs[1]
+
+
+def _recuperar_impressao(c, f):
+    """Clipes de antes de o app guardar a impressão: o tamanho está nas chaves do clipe e a data do arquivo da
+    câmera é o início da gravação + a duração (± alguns segundos). Confere contra o nome do vídeo leve, que foi
+    feito com a impressão verdadeira."""
+    leve = Path(c.get("proxy") or c.get("miniatura") or "").stem.split(".")[0]
+    info = c.get("info") or {}
+    if len(leve) != 14 or not info.get("inicio"):
+        return None
+    tams = {int(x.rsplit("|", 1)[1]) for x in (c.get("chaves") or []) if "|" in x and x.rsplit("|", 1)[1].isdigit()}
+    base = int(info["inicio"] + (info.get("duracao") or 0))
+    for tam in tams:
+        for d in range(-120, 121):
+            mt = float(base + d)
+            if hashlib.md5(f"{f}|{tam}|{mt}|".encode()).hexdigest()[:14] == leve:
+                return [tam, mt]
+    return None
+
+
+def _chave(c, extra=""):
+    f, tam, mt = _impressao(c)
+    return hashlib.md5(f"{f}|{tam}|{mt}|{extra}".encode()).hexdigest()[:14]
 
 
 class Visor:
@@ -76,10 +121,23 @@ class Visor:
                 except Exception as e:
                     log(f"Prévia: não consegui preparar o vídeo leve de um clipe ({e}).", "aviso")
 
+    def _lembrar_fonte(self, c):
+        """Guarda tamanho e data do original no clipe: com o cartão tirado, a prévia já feita continua abrindo."""
+        try:
+            st = Path((c.get("brutos") or c.get("partes"))[0]).stat()
+        except (OSError, IndexError, TypeError):
+            return c
+        fs = [st.st_size, st.st_mtime]
+        if c.get("fonte_st") != fs:
+            self.estado.mudar(c["id"], fonte_st=fs)
+            c = dict(c, fonte_st=fs)
+        return c
+
     def _preparar(self, cid):
         c = self.estado.clipe(cid)
         if not c:
             return
+        c = self._lembrar_fonte(c)
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
         if not fontes:
             return
@@ -226,6 +284,7 @@ class Visor:
         c = self.estado.clipe(cid)
         if not c:
             raise KeyError(cid)
+        c = self._lembrar_fonte(c)
         estab = c["ajustes"]["estab"]
         k = _chave(c, json.dumps(estab, sort_keys=True))
         if k in self._dados:
@@ -247,6 +306,8 @@ class Visor:
             return d
         exe = self._exe()
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+        if not fontes[0].exists():
+            raise _ausente(c)
         area = CACHE / f"previa_{cid}"
         src, _ = G.no_alcance(fontes[0], area)
         info = c["info"]
@@ -395,6 +456,8 @@ class Visor:
             vez = self._exato_vez
         exe = self._exe()
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+        if not fontes[0].exists():
+            raise _ausente(c)
         area = CACHE / f"previa_{cid}"
         src, _ = G.no_alcance(fontes[0], area)
         tmp = CACHE / f"exato_{uuid.uuid4().hex[:8]}"
@@ -450,6 +513,8 @@ class Visor:
         if alvo.exists():
             return {"arquivo": str(alvo), "ini_ms": ini, "fim_ms": fim}
         fonte = Path((c.get("brutos") or c.get("partes"))[0])
+        if not fonte.exists():
+            raise _ausente(c)
         tmp = CACHE / f"hspprev_{uuid.uuid4().hex[:8]}"
         tmp.mkdir(parents=True, exist_ok=True)
         try:

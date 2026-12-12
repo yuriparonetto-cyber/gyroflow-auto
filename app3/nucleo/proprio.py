@@ -90,7 +90,11 @@ def exportar(exe, src, destino: Path, estab, info, p, trecho, camera, cor, mbps,
     c = caminho(exe, src, estab, info, p, trecho)
     leitura = None
     cal = None
-    if MO.ajustes(estab)["anti_jello"]:
+    if MO.ajustes(estab)["anti_jello"] and camera == "GoPro":
+        # a GoPro grava o giroscópio a ~200 Hz (a O4 a ~2 kHz) e sem o tempo de leitura do sensor: o anti-jello
+        # ainda não sabe usar isso
+        log("anti-jello: ainda só funciona na DJI O4 Pro; este vídeo da GoPro sai sem anti-jello.")
+    elif MO.ajustes(estab)["anti_jello"]:
         b = G.giro_bruto(exe, src)
         if b:
             tus, qs, leitura = b
