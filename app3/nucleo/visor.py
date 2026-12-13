@@ -31,6 +31,30 @@ class FonteAusente(RuntimeError):
     """O vídeo original não está acessível (cartão ou HD desconectado): mensagem que a pessoa entende."""
 
 
+def _durs(c):
+    """Duração de cada parte (s), na ordem: o voo DJI dividido em dois arquivos vira um vídeo só."""
+    fontes = c.get("brutos") or c.get("partes") or []
+    ds = c.get("partes_dur")
+    if ds and len(ds) == len(fontes):
+        return list(ds)
+    return [float((c.get("info") or {}).get("duracao") or 0)] if len(fontes) <= 1 else None
+
+
+def _parte(c, ms):
+    """(arquivo, info da parte, início da parte em ms) para o tempo `ms` do vídeo emendado."""
+    fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+    info = c["info"]
+    ds = _durs(c)
+    if len(fontes) == 1 or not ds:
+        return fontes[0], info, 0.0
+    ini = 0.0
+    for i, (f, d) in enumerate(zip(fontes, ds)):
+        if ms < (ini + d) * 1000 or i == len(fontes) - 1:
+            return f, dict(info, duracao=d), ini * 1000
+        ini += d
+    return fontes[0], info, 0.0
+
+
 def _ausente(c):
     f = Path((c.get("brutos") or c.get("partes"))[0])
     partes = f.parts
@@ -64,7 +88,7 @@ def _recuperar_impressao(c, f):
     if len(leve) != 14 or not info.get("inicio"):
         return None
     tams = {int(x.rsplit("|", 1)[1]) for x in (c.get("chaves") or []) if "|" in x and x.rsplit("|", 1)[1].isdigit()}
-    base = int(info["inicio"] + (info.get("duracao") or 0))
+    base = int(info["inicio"] + ((_durs(c) or [0])[0] or info.get("duracao") or 0))   # data do 1º arquivo
     for tam in tams:
         for d in range(-120, 121):
             mt = float(base + d)
@@ -133,11 +157,23 @@ class Visor:
             c = dict(c, fonte_st=fs)
         return c
 
+    def _somar_partes(self, c):
+        """Vídeo em várias partes: guarda a duração de cada uma e a total (a linha do tempo vai até o fim)."""
+        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes") or [])]
+        if len(fontes) < 2 or _durs(c) or not all(f.exists() for f in fontes):
+            return c
+        ds = [float((ler_info(str(f)) or {}).get("duracao") or 0) for f in fontes]
+        if not all(ds):
+            return c
+        info = dict(c["info"], duracao=sum(ds))
+        self.estado.mudar(c["id"], partes_dur=ds, info=info)
+        return dict(c, partes_dur=ds, info=info)
+
     def _preparar(self, cid):
         c = self.estado.clipe(cid)
         if not c:
             return
-        c = self._lembrar_fonte(c)
+        c = self._somar_partes(self._lembrar_fonte(c))
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
         if not fontes:
             return
@@ -246,9 +282,23 @@ class Visor:
             return   # acabou de falhar do mesmo jeito: não insiste nem enche o histórico
         try:
             exe = self._exe()
-            src, _ = G.no_alcance(fontes[0], CACHE / f"previa_{cid}")
-            novo = G.achar_voo(G.giro(exe, src, estabilizado=False, acelerometro=True),
-                                camera=c.get("camera")) or dict(G.SEM_VOO)
+            ds = _durs(c) if len(fontes) > 1 else None
+            if len(fontes) > 1 and not ds:
+                c = self._somar_partes(c)
+                ds = _durs(c)
+                if not ds:
+                    return
+            giro, ini, nq = [], 0.0, 0
+            # vídeo em várias partes (voo DJI dividido): o giro de cada uma emendado no tempo, senão o pouso
+            # caía no fim da primeira parte e a exportação cortava o resto
+            for i, f in enumerate(fontes):
+                src, _ = G.no_alcance(f, CACHE / f"previa_{cid}")
+                gi = G.giro(exe, src, estabilizado=False, acelerometro=True)
+                giro += [dict(x, timestamp_ms=x["timestamp_ms"] + ini * 1000, frame=x.get("frame", 0) + nq)
+                         for x in gi] if i else gi
+                nq += len(gi)
+                ini += ds[i] if ds else 0
+            novo = G.achar_voo(giro, camera=c.get("camera")) or dict(G.SEM_VOO)
         except Exception as e:
             if not falha or falha["msg"] != str(e):   # a mesma falha só entra uma vez no histórico
                 log(f"{c['nome']}: não consegui achar a decolagem e o pouso ({e}).", "aviso")
@@ -284,9 +334,10 @@ class Visor:
         c = self.estado.clipe(cid)
         if not c:
             raise KeyError(cid)
-        c = self._lembrar_fonte(c)
+        c = self._somar_partes(self._lembrar_fonte(c))
         estab = c["ajustes"]["estab"]
-        k = _chave(c, json.dumps(estab, sort_keys=True))
+        np_ = len(c.get("brutos") or c.get("partes") or [])
+        k = _chave(c, json.dumps(estab, sort_keys=True) + (f"|{np_}p" if np_ > 1 else ""))
         if k in self._dados:
             return self._dados[k]
         # o mesmo cálculo pedido duas vezes (a tela e a preparação) espera o primeiro em vez de refazer
@@ -306,13 +357,32 @@ class Visor:
             return d
         exe = self._exe()
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
-        if not fontes[0].exists():
+        if not all(f.exists() for f in fontes):
             raise _ausente(c)
-        area = CACHE / f"previa_{cid}"
-        src, _ = G.no_alcance(fontes[0], area)
         info = c["info"]
-        p, _ = G.preset(estab, self.estado.prefs, info, area, "x.mp4", src)
+        ds = _durs(c) if len(fontes) > 1 else None
+        if len(fontes) > 1 and not ds:
+            raise RuntimeError("ainda lendo as partes do vídeo; tente de novo em alguns segundos")
+        area = CACHE / f"previa_{cid}"
         ow, oh = tamanho_saida(info["largura"], info["altura"], estab.get("proporcao", "original"))
+        q, lente, ini = [], None, 0.0
+        # vídeo em várias partes (voo DJI dividido): cada parte é calculada e emendada no tempo
+        for i, f in enumerate(fontes):
+            inf = dict(info, duracao=ds[i]) if ds else info
+            qi, le = self._quadros(exe, f, estab, inf, area)
+            q += [[round(x[0] + ini * 1000, 3), *x[1:]] for x in qi]
+            lente = lente or le
+            ini += ds[i] if ds else 0
+        d = {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
+             "quadros": q, "lente": lente, "proporcao": estab.get("proporcao", "original")}
+        arq.write_text(json.dumps(d), encoding="utf-8")
+        self._dados[k] = d
+        return d
+
+    def _quadros(self, exe, fonte, estab, info, area):
+        """Correção e zoom de cada quadro de um arquivo, e a lente: [(t_ms, q0..q3, fov)], lente."""
+        src, _ = G.no_alcance(fonte, area)
+        p, _ = G.preset(estab, self.estado.prefs, info, area, "x.mp4", src)
         if estab.get("motor") == "flowfpv":
             from . import motor as MO
             from . import proprio as PR
@@ -324,11 +394,7 @@ class Visor:
             umax, inv = MO.tabela_saida(le, estab.get("correcao_lente", 100))
             if inv is not None:
                 le.update(u_max=umax, inversa=[round(float(x), 6) for x in inv])
-            d = {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
-                 "quadros": q, "lente": le, "proporcao": estab.get("proporcao", "original")}
-            arq.write_text(json.dumps(d), encoding="utf-8")
-            self._dados[k] = d
-            return d
+            return q, le
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(2) as ex:   # as duas perguntas ao Gyroflow ao mesmo tempo (~metade do tempo)
             fq = ex.submit(G.giro, exe, src, p)
@@ -336,17 +402,13 @@ class Visor:
             quadros, lente = sorted(fq.result(), key=lambda x: x["frame"]), fl.result()
         q = []
         for x in quadros:
-            o, s = x.get("org_quat"), x.get("stab_quat")
-            if not o or not s:
+            o, s_ = x.get("org_quat"), x.get("stab_quat")
+            if not o or not s_:
                 continue
-            r = PV.q_mul(PV.q_conj(o), s)          # correção: estabilizado -> original (referencial da câmera)
+            r = PV.q_mul(PV.q_conj(o), s_)          # correção: estabilizado -> original (referencial da câmera)
             q.append([round(x["timestamp_ms"], 3), round(r[0], 7), round(r[1], 7), round(-r[2], 7), round(-r[3], 7),
                       round(x.get("fov_scale") or 1.0, 5)])
-        d = {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
-             "quadros": q, "lente": lente, "proporcao": estab.get("proporcao", "original")}
-        arq.write_text(json.dumps(d), encoding="utf-8")
-        self._dados[k] = d
-        return d
+        return q, lente
 
     def _lente(self, exe, src, p):
         """Perfil da lente como tabela: para cada ângulo (0..θmax), o raio na imagem em pixels da fonte."""
@@ -412,16 +474,16 @@ class Visor:
         if not c:
             raise KeyError(cid)
         exe = self._exe()
-        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
+        fonte, info, desl = _parte(c, ini_ms)
         area = CACHE / f"previa_{cid}"
-        src, _ = G.no_alcance(fontes[0], area)
-        info = c["info"]
+        src, _ = G.no_alcance(fonte, area)
         token = uuid.uuid4().hex[:10]
         pasta = CACHE / f"seq_{token}"
         pasta.mkdir(parents=True, exist_ok=True)
-        fim = min(info["duracao"] * 1000, ini_ms + 180_000)
+        a = max(0.0, ini_ms - desl)
+        fim = min(info["duracao"] * 1000, a + 180_000)
         p, _ = G.preset(c["ajustes"]["estab"], self.estado.prefs, info, pasta, "q_%05d.png", src,
-                        trecho=(ini_ms, fim), largura_max=largura)
+                        trecho=(a, fim), largura_max=largura)
         p["output"].update(codec="PNG Sequence", audio=False, interpolation="Bilinear")
         for k in ("bitrate", "encoder_options", "codec_options"):
             p["output"].pop(k, None)
@@ -455,16 +517,16 @@ class Visor:
             self._exato_vez += 1
             vez = self._exato_vez
         exe = self._exe()
-        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
-        if not fontes[0].exists():
+        fonte, info, desl = _parte(c, ms)
+        if not fonte.exists():
             raise _ausente(c)
         area = CACHE / f"previa_{cid}"
-        src, _ = G.no_alcance(fontes[0], area)
+        src, _ = G.no_alcance(fonte, area)
         tmp = CACHE / f"exato_{uuid.uuid4().hex[:8]}"
         tmp.mkdir(parents=True, exist_ok=True)
         try:
             # começo no quadro n e meio quadro de duração: o Gyroflow entrega exatamente o quadro n (medido)
-            a = n / fps * 1000
+            a = max(0.0, n / fps * 1000 - desl)
             p, _ = G.preset(estab, self.estado.prefs, info, tmp, "q_%05d.png", src, trecho=(a, a + 500 / fps),
                             largura_max=largura)
             p["output"].update(codec="PNG Sequence", audio=False)

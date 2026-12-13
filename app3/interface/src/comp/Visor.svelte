@@ -358,7 +358,7 @@
   let trilho = $state()
   let arrastando = $state(null)    // {tipo: 'agulha' | 'in' | 'out', i}
   const MIN = 500                  // corte mais curto: meio segundo
-  const xDe = (ms) => (dur ? (ms / dur) * 100 : 0)
+  const xDe = (ms) => (dur ? Math.max(0, Math.min(100, (ms / dur) * 100)) : 0)   // nunca passa da barra
   function msDe(e) {
     const r = trilho.getBoundingClientRect()
     return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur
