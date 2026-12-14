@@ -486,7 +486,10 @@ def matrizes_faixas(org, stab, t_ms, cal, leitura_ms, faixas=FAIXAS):
         q1, q2 = cq[i], cq[i + 1]
         q2 = q2 * np.sign(np.sum(q1 * q2, -1))[..., None]
         return qn(q1 * (1 - a) + q2 * a)
-    desl = -leitura_ms / 2          # medido no voo de teste: as linhas vão de t-leitura até t
+    # as linhas são lidas de t-leitura/2 até t+leitura/2 (centradas no instante do quadro). Medido no contorno
+    # céu/árvores de um voo da O4 Pro: com -leitura/2 o anti-jello ACRESCENTAVA micro tremor (cintilação 20,1
+    # contra 17,7 sem anti-jello); centrado fica 16,0, melhor que sem e que o Gyroflow (16,5)
+    desl = 0.0
     frac = np.arange(faixas) / (faixas - 1) - 0.5
     t0 = np.asarray(t_ms, float) + desl
     q0 = interp(t0)
