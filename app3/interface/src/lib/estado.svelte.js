@@ -113,16 +113,37 @@ export function toast(msg, tipo = 'info', acao = null, segundos = 5) {
     igual.acao = acao
   } else {
     id = proxToast++
-    app.toasts.push({ id, msg, tipo, acao, vezes: 1 })
+    app.toasts.push({ id, msg, tipo, acao, vezes: 1, seg: segundos || 0 })
     // no máximo 3 de uma vez: sai a mais antiga
     while (app.toasts.length > MAX_TOASTS) fecharToast(app.toasts[0].id)
   }
-  clearTimeout(timersToast.get(id))
-  if (segundos) timersToast.set(id, setTimeout(() => fecharToast(id), segundos * 1000))
+  agendarToast(id, segundos)
   return id
 }
+// o relógio de cada aviso; com o mouse em cima ele para e depois segue com o tempo que faltava
+function agendarToast(id, segundos) {
+  const antes = timersToast.get(id)
+  clearTimeout(antes?.timer)
+  const t = app.toasts.find((x) => x.id === id)
+  if (t) t.seg = segundos || 0
+  if (!segundos) return timersToast.delete(id)
+  if (antes?.pausa) return timersToast.set(id, { pausa: true, resta: segundos * 1000 })
+  timersToast.set(id, { timer: setTimeout(() => fecharToast(id), segundos * 1000), fim: Date.now() + segundos * 1000 })
+}
+export function pausarToast(id) {
+  const r = timersToast.get(id)
+  if (!r || r.pausa) return
+  clearTimeout(r.timer)
+  timersToast.set(id, { pausa: true, resta: Math.max(0, r.fim - Date.now()) })
+}
+export function seguirToast(id) {
+  const r = timersToast.get(id)
+  if (!r?.pausa) return
+  const ms = Math.max(800, r.resta)
+  timersToast.set(id, { timer: setTimeout(() => fecharToast(id), ms), fim: Date.now() + ms })
+}
 export function fecharToast(id) {
-  clearTimeout(timersToast.get(id))
+  clearTimeout(timersToast.get(id)?.timer)
   timersToast.delete(id)
   app.toasts = app.toasts.filter((t) => t.id !== id)
 }
