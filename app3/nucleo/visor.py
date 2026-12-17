@@ -337,7 +337,11 @@ class Visor:
         c = self._somar_partes(self._lembrar_fonte(c))
         estab = c["ajustes"]["estab"]
         np_ = len(c.get("brutos") or c.get("partes") or [])
-        k = _chave(c, json.dumps(estab, sort_keys=True) + (f"|{np_}p" if np_ > 1 else ""))
+        extra = json.dumps(estab, sort_keys=True) + (f"|{np_}p" if np_ > 1 else "")
+        if estab.get("motor") == "flowfpv":   # caminho calculado aqui: muda com a versão do motor
+            from . import motor as MO
+            extra += f"|m{MO.VERSAO}"
+        k = _chave(c, extra)
         if k in self._dados:
             return self._dados[k]
         # o mesmo cálculo pedido duas vezes (a tela e a preparação) espera o primeiro em vez de refazer

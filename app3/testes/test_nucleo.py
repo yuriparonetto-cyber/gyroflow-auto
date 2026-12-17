@@ -225,6 +225,108 @@ class TesteMotoresEPredefinicoes(unittest.TestCase):
             e.salvar_predef("X", "outro", {})
 
 
+class TesteMotorFlowFPV(unittest.TestCase):
+    """Motor próprio: o caminho do take inteiro (exato, com borda) e o recorte que sempre cabe."""
+
+    @staticmethod
+    def lente():
+        import numpy as np
+        th = 1.55
+        return {"modelo": "opencv_fisheye", "fx": 1000.0, "c": [960.0, 720.0], "calib": [1920, 1440],
+                "theta_max": th, "tabela": list(1000.0 * np.linspace(0, th, 512))}   # olho de peixe equidistante
+
+    @staticmethod
+    def pesos(n=1.2 * 60):
+        return [n ** 2 * 1.5] * 3, [n ** 4 * 0.2] * 3, [n ** 6 * 0.002] * 3
+
+    def test_caminho_livre_e_exato(self):
+        import numpy as np
+        from nucleo import motor as MO
+        if MO._LAPACK is None:
+            self.skipTest("conta em faixa só no Mac")
+        rng = np.random.default_rng(3)
+        n = 400
+        x = np.cumsum(rng.normal(0, 0.01, (n, 3)), 0)
+        w1, w2, w3 = self.pesos(20.0)
+        p = MO._caminho(x, x - 9, x + 9, w1, w2, w3)
+        D = [np.diff(np.eye(n), k, axis=0) for k in (1, 2, 3)]
+        H = np.eye(n) + w1[0] * D[0].T @ D[0] + w2[0] * D[1].T @ D[1] + w3[0] * D[2].T @ D[2]
+        self.assertLess(np.abs(p - np.linalg.solve(H, x)).max(), 1e-8)
+
+    def test_caminho_com_borda_respeita_e_chega_ao_otimo(self):
+        import numpy as np
+        from nucleo import motor as MO
+        if MO._LAPACK is None:
+            self.skipTest("conta em faixa só no Mac")
+        rng = np.random.default_rng(1)
+        n = 1500
+        x = np.cumsum(np.cumsum(rng.normal(0, 1e-4, (n, 1)), 0), 0) + rng.normal(0, 2e-3, (n, 1))
+        F = 0.01
+        w1, w2, w3 = [a[:1] for a in self.pesos()]
+
+        def custo(p):
+            return float(np.sum((p - x) ** 2) + w1[0] * np.sum(np.diff(p, 1, 0) ** 2)
+                         + w2[0] * np.sum(np.diff(p, 2, 0) ** 2) + w3[0] * np.sum(np.diff(p, 3, 0) ** 2))
+        p = MO._resolver_inteiro(x, x - F, x + F, w1, w2, w3)
+        self.assertLessEqual(np.abs(p - x).max(), F + 1e-12)
+        longo = MO._resolver_inteiro(x, x - F, x + F, w1, w2, w3, it=20000)
+        self.assertLess(custo(p), custo(longo) * 1.01)
+        velho = MO._resolver(x, x - F, x + F, w2, w3, w1=w1)        # o de antes: parava no meio
+        self.assertLess(custo(p), custo(velho))
+
+    def test_estabilizar_tira_a_tremida_e_o_recorte_cabe(self):
+        import numpy as np
+        from nucleo import motor as MO
+        fps, n = 60.0, 1200
+        t = np.arange(n) / fps
+        rng = np.random.default_rng(7)
+        ang = np.stack([0.15 * np.sin(2 * np.pi * 0.2 * t), 0.6 * t / t[-1], 0.1 * np.sin(2 * np.pi * 0.13 * t)], 1)
+        ang += 0.004 * np.sin(2 * np.pi * 5 * t)[:, None] + rng.normal(0, 0.0015, (n, 3))   # tremida de 5 Hz
+        org = MO.v2q(np.zeros((n, 3)))
+        for i in range(1, n):                     # giro no referencial da câmera, quadro a quadro
+            org[i] = MO.qmul(org[i - 1:i], MO.v2q((ang[i] - ang[i - 1])[None]))[0]
+        geo = MO.Geo(self.lente(), [1920, 1440], [1920, 1440])
+        estab = {"suavidade": 50, "correcao_lente": 100}
+        s, fov = MO.estabilizar(org, geo, fps, estab)
+        self.assertEqual((s.shape, fov.shape), ((n, 4), (n,)))
+        self.assertTrue((geo.fov_max(MO.matrizes(org, s)) >= fov * 0.999).all())     # nunca aparece borda
+        amostra = org[::6]
+        f0 = float(np.median(geo.fov_max(MO.matrizes(amostra, amostra))))
+        self.assertLessEqual(float((f0 / fov).max()), 1.2 + 1e-6)                   # teto padrão: 120%
+
+        def tremida(q):
+            w = MO.q2v(MO.qmul(MO.conj(q[:-1]), q[1:])) * fps
+            f = np.abs(np.fft.rfft(w - w.mean(0), axis=0))
+            fr = np.fft.rfftfreq(len(w), 1 / fps)
+            return float(np.sqrt((f[(fr > 2) & (fr < 8)] ** 2).sum()))
+        self.assertLess(tremida(MO.qn(s)), tremida(org) * 0.1)
+
+
+class TesteMigracaoMotor2(unittest.TestCase):
+    def test_zoom_maximo_antigo_vira_o_novo_uma_vez(self):
+        base = Path(tempfile.mkdtemp(dir=TMP))
+        pasta = base / "proj"
+        pasta.mkdir()
+        flow = {"motor": "flowfpv", "zoom_max": 150}
+        from nucleo import estado as EST
+        (pasta / EST.ARQ_PROJETO).write_text(json.dumps({"versao": 3, "id": "p1", "nome": "P", "clipes": [
+            {"id": "c1", "projeto": "p1", "nome": "a", "estado": "pronto", "ajustes": {"estab": dict(flow)}},
+            {"id": "c2", "projeto": "p1", "nome": "b", "estado": "novo", "ajustes": {"estab": {"zoom_max": 140}}}]}))
+        (base / "estado.json").write_text(json.dumps({
+            "versao": 3, "padrao": {"estab": dict(flow)}, "motores": {"flowfpv": {"zoom_max": 150}},
+            "predef": [{"id": "x", "nome": "FPV", "motor": "flowfpv", "estab": {"zoom_max": 150}}],
+            "projetos": [{"id": "p1", "nome": "P", "pasta": str(pasta)}]}))
+        e = Estado(base / "estado.json")
+        self.assertEqual(e.padrao["estab"]["zoom_max"], 120)
+        self.assertEqual(e.motores["flowfpv"]["zoom_max"], 120)
+        self.assertEqual(e.predef[0]["estab"]["zoom_max"], 120)
+        self.assertEqual(e.clipes["c1"]["ajustes"]["estab"]["zoom_max"], 120)
+        self.assertEqual(e.clipes["c2"]["ajustes"]["estab"]["zoom_max"], 140)       # escolhido à mão: fica
+        e.ajustar_padrao({"estab": {"zoom_max": 150}})                                # depois, 150 de propósito
+        self.assertEqual(Estado(base / "estado.json").padrao["estab"]["zoom_max"], 150)
+        self.assertEqual(Estado(base / "nova" / "estado.json").padrao["estab"]["zoom_max"], 120)
+
+
 class TesteEstadoEFila(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp(dir=TMP))

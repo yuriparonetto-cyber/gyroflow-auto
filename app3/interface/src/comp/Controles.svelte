@@ -173,7 +173,7 @@
             <Deslizante rotulo="Zoom base" min={100} max={150} valor={e.zoom_base ?? 110} padrao={110} formato={(v) => v + '%'}
               dica="O zoom nos trechos calmos. Mais baixo = mais abertura (o motor só aproxima o necessário)."
               onchange={(v) => ajustar('estab', { zoom_base: v }, 'Zoom base')} />
-            <Deslizante rotulo="Zoom máximo nos apertos" min={100} max={200} valor={e.zoom_max ?? 150} padrao={150} formato={(v) => v + '%'}
+            <Deslizante rotulo="Zoom máximo nos apertos" min={100} max={200} valor={e.zoom_max ?? 120} padrao={120} formato={(v) => v + '%'}
               dica="Até onde o zoom pode ir nos trancos para segurar a suavidade."
               onchange={(v) => ajustar('estab', { zoom_max: v }, 'Zoom máximo nos apertos')} />
             <Deslizante rotulo="Firmeza do horizonte" valor={e.firmeza_horizonte ?? 33} padrao={33} formato={(v) => v}

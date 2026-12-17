@@ -25,7 +25,7 @@ PADRAO_ESTAB = {
     "suavidade": 40,           # 0..100 (0,4 s .. 2,0 s)
     "velocidade_zoom": 60,     # 0..100 (quão rápido o zoom muda)
     "zoom_base": 110,          # % do zoom nos trechos calmos
-    "zoom_max": 150,           # % máximo nos apertos
+    "zoom_max": 120,           # % máximo nos apertos
     "firmeza_horizonte": 33,   # 0..100 (o giro em volta da lente fica mais firme que os outros eixos)
     "nivelar": 0,              # 0..100 (% da inclinação do horizonte que é tirada)
     "anti_jello": True,        # corrige o jello linha a linha com o giro de alta taxa
@@ -142,6 +142,22 @@ class Estado:
         self.clipes = {}
         for p in list(self.projetos.values()):
             self._carregar_projeto(p)
+        self.versao_motor = d.get("versao_motor", 1 if d else 2)   # instalação nova já nasce no padrão novo
+        if self.versao_motor < 2:
+            self._migrar_motor_2()
+
+    def _migrar_motor_2(self):
+        """Motor FlowFPV 2: o caminho novo é mais macio dentro do mesmo zoom, então o teto padrão do zoom caiu de
+        150% para 120% (menos zoom que o Gyroflow). Quem ainda estava no padrão antigo passa para o novo."""
+        velho, novo = 150, PADRAO_ESTAB["zoom_max"]
+        alvos = [self.padrao["estab"], self.motores["flowfpv"]]
+        alvos += [x["estab"] for x in self.predef if x.get("motor") == "flowfpv" and isinstance(x.get("estab"), dict)]
+        alvos += [c["ajustes"]["estab"] for c in self.clipes.values()]
+        for e in alvos:
+            if e.get("zoom_max") == velho:
+                e["zoom_max"] = novo
+        self.versao_motor = 2
+        self.salvar()
 
     # ------------------------------------------------------------ persistência
     def _carregar_projeto(self, p):
@@ -213,7 +229,8 @@ class Estado:
     def salvar(self, projeto_id=None):
         with self.lock:
             gravar_json(self.arquivo, {
-                "versao": 3, "prefs": self.prefs, "padrao": self.padrao, "ativo": self.ativo,
+                "versao": 3, "versao_motor": self.versao_motor, "prefs": self.prefs, "padrao": self.padrao,
+                "ativo": self.ativo,
                 "motores": self.motores, "predef": self.predef,
                 "projetos": [{k: v for k, v in p.items() if k != "disponivel"} for p in self.projetos.values()],
                 "vistos": self.vistos, "feitos": self.feitos,

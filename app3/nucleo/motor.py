@@ -186,19 +186,20 @@ class Geo:
         return lo
 
 
-# ---------- caminho ótimo (por trechos sobrepostos: rápido em takes longos) ----------
+# ---------- caminho ótimo (o take inteiro numa conta em faixa; por trechos só fora do Mac) ----------
 
 _A = {}
 
 
-def _matriz(n, w2, w3, rho):
-    k = (n, round(w2, 6), round(w3, 6), rho)
+def _matriz(n, w2, w3, rho, w1=0.0):
+    k = (n, round(w1, 6), round(w2, 6), round(w3, 6), rho)
     if k not in _A:
         if len(_A) > 6:
             _A.clear()
+        D1 = np.diff(np.eye(n), 1, axis=0)
         D2 = np.diff(np.eye(n), 2, axis=0)
         D3 = np.diff(np.eye(n), 3, axis=0)
-        Q = w2 * D2.T @ D2 + w3 * D3.T @ D3
+        Q = w1 * D1.T @ D1 + w2 * D2.T @ D2 + w3 * D3.T @ D3
         _A[k] = np.linalg.inv((1.0 + rho) * np.eye(n) + Q)
     return _A[k]
 
@@ -214,22 +215,22 @@ except (OSError, AttributeError):
     _LAPACK = None
 
 
-def _fator_banda(n, w2, w3, rho, kd=3):
-    """Cholesky em faixa de (1+rho)I + w2 D2'D2 + w3 D3'D3, guardado; None se não der."""
-    k = (n, round(w2, 6), round(w3, 6), rho)
+def _fator_banda(n, w2, w3, rho, kd=3, w1=0.0):
+    """Cholesky em faixa de (1+rho)I + w1 D1'D1 + w2 D2'D2 + w3 D3'D3, guardado; None se não der."""
+    k = (n, round(w1, 6), round(w2, 6), round(w3, 6), rho)
     if k in _BANDA:
         return _BANDA[k]
     if _LAPACK is None:
         return None
-    if len(_BANDA) > 12:
+    if len(_BANDA) > 24:
         _BANDA.clear()
     # a mesma matriz da versão densa, montada direto na faixa (sem multiplicar matrizes cheias: além de mais
     # leve, não passa pela biblioteca de contas, que errava quando dois vídeos calculavam ao mesmo tempo)
     AB = np.zeros((kd + 1, n), order="F")
     AB[kd] = 1.0 + rho
-    for peso, coef in ((w2, (1.0, -2.0, 1.0)), (w3, (-1.0, 3.0, -3.0, 1.0))):
+    for peso, coef in ((w1, (-1.0, 1.0)), (w2, (1.0, -2.0, 1.0)), (w3, (-1.0, 3.0, -3.0, 1.0))):
         m = n - len(coef) + 1          # linhas do operador de diferença
-        if m <= 0:
+        if m <= 0 or not peso:
             continue
         for a in range(len(coef)):     # cada linha r soma coef[a]*coef[b] em M[r+a, r+b]
             for b in range(a, len(coef)):
@@ -254,34 +255,35 @@ def _resolver_banda(AB, B, kd=3):
     return info.value == 0
 
 
-def _resolver_lote(xs, los, his, w2, w3, it=600):
+def _resolver_lote(xs, los, his, w2, w3, it=600, w1=None):
     """min |p-x|² + w2|D²p|² + w3|D³p|² com lo<=p<=hi, para vários trechos de uma vez (x: n×3 cada, w2/w3 por
     eixo). Trechos do mesmo tamanho e eixos com o mesmo peso andam juntos numa multiplicação de matrizes só:
     o mesmo resultado de resolver um por um, muitas vezes mais rápido (a matriz é lida uma vez por passo)."""
     outs = [np.empty_like(x) for x in xs]
+    w1 = w1 or [0.0] * xs[0].shape[1]
     grupos = {}
     for e in range(xs[0].shape[1]):
-        grupos.setdefault((w2[e], w3[e]), []).append(e)
+        grupos.setdefault((w1[e], w2[e], w3[e]), []).append(e)
     tamanhos = {}
     for i, x in enumerate(xs):
         tamanhos.setdefault(len(x), []).append(i)
     tarefas = []
     for n, idx in tamanhos.items():
-        for (a2, a3), es in grupos.items():
+        for (a1, a2, a3), es in grupos.items():
             xe = np.concatenate([xs[i][:, es] for i in idx], 1)
             lo = np.concatenate([los[i][:, es] for i in idx], 1)
             hi = np.concatenate([his[i][:, es] for i in idx], 1)
             # cada coluna é independente: em pedaços, em paralelo (a LAPACK solta a trava do Python)
             pedacos = np.array_split(np.arange(xe.shape[1]), min(4, xe.shape[1]))
-            tarefas += [(n, a2, a3, idx, es, c, xe[:, c], lo[:, c], hi[:, c]) for c in pedacos if len(c)]
+            tarefas += [(n, a1, a2, a3, idx, es, c, xe[:, c], lo[:, c], hi[:, c]) for c in pedacos if len(c)]
 
     def admm(t):
-        n, a2, a3, idx, es, c, xe, lo, hi = t
+        n, a1, a2, a3, idx, es, c, xe, lo, hi = t
         # rho alto + 600 passos = exatamente o caminho aprovado no laboratório (a convergência parcial
         # deixa o caminho mais macio; resolver "até o fim" encosta na borda e fica menos suave)
         rho = max(1.0, math.sqrt(a2))
-        AB = _fator_banda(n, a2, a3, rho)
-        A = None if AB is not None else _matriz(n, a2, a3, rho)
+        AB = _fator_banda(n, a2, a3, rho, w1=a1)
+        A = None if AB is not None else _matriz(n, a2, a3, rho, a1)
         xe = np.asfortranarray(xe)
         z = np.clip(xe, lo, hi)
         u = np.zeros_like(xe)
@@ -291,7 +293,7 @@ def _resolver_lote(xs, los, his, w2, w3, it=600):
                 np.multiply(z - u, rho, out=p)
                 p += xe
                 if not _resolver_banda(AB, p):
-                    A = _matriz(n, a2, a3, rho)
+                    A = _matriz(n, a2, a3, rho, a1)
                     p = A @ (xe + rho * (z - u))
             else:
                 p = A @ (xe + rho * (z - u))
@@ -301,14 +303,14 @@ def _resolver_lote(xs, los, his, w2, w3, it=600):
 
     # os fatores primeiro (uma vez cada), depois as contas em paralelo
     for t in tarefas:
-        _fator_banda(t[0], t[1], t[2], max(1.0, math.sqrt(t[1])))
+        _fator_banda(t[0], t[2], t[3], max(1.0, math.sqrt(t[2])), w1=t[1])
     if len(tarefas) > 1:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(min(8, len(tarefas))) as ex:
             res = list(ex.map(admm, tarefas))
     else:
         res = [admm(t) for t in tarefas]
-    for (n, a2, a3, idx, es, c, *_), z in zip(tarefas, res):
+    for (n, a1, a2, a3, idx, es, c, *_), z in zip(tarefas, res):
         k = len(es)
         for col, zc in zip(c, z.T):
             j, e = divmod(int(col), k)
@@ -316,14 +318,14 @@ def _resolver_lote(xs, los, his, w2, w3, it=600):
     return outs
 
 
-def _resolver(x, lo, hi, w2, w3, it=600):
-    return _resolver_lote([x], [lo], [hi], w2, w3, it)[0]
+def _resolver(x, lo, hi, w2, w3, it=600, w1=None):
+    return _resolver_lote([x], [lo], [hi], w2, w3, it, w1)[0]
 
 
-def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240):
+def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240, w1=None):
     n = len(x)
     if n <= trecho + sobra:
-        return _resolver(x, lo, hi, w2, w3)
+        return _resolver(x, lo, hi, w2, w3, w1=w1)
     passo = trecho
     cortes = []
     a = 0
@@ -334,7 +336,7 @@ def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240):
         cortes.append((i0, i1))
         a += passo
     ps = _resolver_lote([x[i0:i1] for i0, i1 in cortes], [lo[i0:i1] for i0, i1 in cortes],
-                        [hi[i0:i1] for i0, i1 in cortes], w2, w3)
+                        [hi[i0:i1] for i0, i1 in cortes], w2, w3, w1=w1)
     out = np.zeros_like(x)
     peso = np.zeros((n, 1))
     for (i0, i1), p in zip(cortes, ps):
@@ -347,6 +349,69 @@ def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240):
         out[i0:i1] += p * w[:, None]
         peso[i0:i1, 0] += w
     return out / np.maximum(peso, 1e-9)
+
+
+def _resolver_inteiro(x, lo, hi, w1s, w2s, w3s, it=1000, alfa=1.7):
+    """min |p-x|² + w1|Dp|² + w2|D²p|² + w3|D³p|² com lo<=p<=hi, no take inteiro, eixo por eixo (None se a
+    conta em faixa falhar). Parte do caminho livre exato (uma conta só); o ADMM sobre-relaxado só acerta onde a
+    borda aperta, até o fim (parar no meio deixava as curvas lentas menos macias). Sem cortar em trechos: as
+    emendas deixavam vazar tremida."""
+    n = len(x)
+    tarefas = []
+    for e in range(x.shape[1]):
+        w1, w2, w3 = w1s[e], w2s[e], w3s[e]
+        rho = max(1.0, math.sqrt(w2))
+        A0, AB = _fator_banda(n, w2, w3, 0.0, w1=w1), _fator_banda(n, w2, w3, rho, w1=w1)
+        if A0 is None or AB is None:
+            return None
+        tarefas.append((e, A0, AB, rho))
+
+    def eixo(t):
+        e, A0, AB, rho = t
+        xe = np.asfortranarray(x[:, e:e + 1], dtype=float)
+        l, h = lo[:, e:e + 1], hi[:, e:e + 1]
+        livre = xe.copy(order="F")
+        if not _resolver_banda(A0, livre):
+            return None
+        if ((livre >= l) & (livre <= h)).all():
+            return livre[:, 0]
+        z = np.clip(livre, l, h)
+        u = np.zeros_like(xe)
+        p = np.empty_like(xe, order="F")
+        for _ in range(it):
+            np.multiply(z - u, rho, out=p)
+            p += xe
+            if not _resolver_banda(AB, p):
+                return None
+            p *= alfa
+            p += (1.0 - alfa) * z
+            np.clip(p + u, l, h, out=z)
+            u += p - z
+        return z[:, 0]
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(len(tarefas)) as ex:   # a LAPACK solta a trava do Python: os eixos andam juntos
+        res = list(ex.map(eixo, tarefas))
+    if any(r is None for r in res):
+        return None
+    return np.stack(res, 1)
+
+
+def _caminho(x, lo, hi, w1, w2, w3):
+    if _LAPACK is not None:
+        p = _resolver_inteiro(x, lo, hi, w1, w2, w3)
+        if p is not None:
+            return p
+    return _por_trechos(x, lo, hi, w2, w3, w1=w1)
+
+
+def _abrir(mascara, raio):
+    """Espalha uma máscara por ±raio quadros."""
+    if not mascara.any():
+        return mascara.copy()
+    if len(mascara) <= 2 * raio + 1:
+        return np.ones_like(mascara)
+    return np.convolve(mascara.astype(float), np.ones(2 * raio + 1), "same") > 0
 
 
 def _rampa(z_min, fps, rampa_s, teto):
@@ -379,7 +444,7 @@ def _nivelar(s, forca):
     return qmul(s, np.stack([np.cos(a / 2), 0 * a, 0 * a, np.sin(a / 2)], 1))
 
 
-PADRAO = {"suavidade": 40, "velocidade_zoom": 60, "zoom_base": 110, "zoom_max": 150, "firmeza_horizonte": 33,
+PADRAO = {"suavidade": 40, "velocidade_zoom": 60, "zoom_base": 110, "zoom_max": 120, "firmeza_horizonte": 33,
           "nivelar": 0, "anti_jello": True}   # o mesmo de estado.PADRAO_ESTAB
 
 
@@ -389,11 +454,26 @@ def ajustes(estab):
     return a
 
 
+# Versão do cálculo do caminho: muda quando o resultado muda (a prévia guardada é refeita).
+VERSAO = 2
+# Pesos do filtro do caminho: velocidade, aceleração e solavanco (multiplicam (T·fps)^2, ^4 e ^6). O termo de
+# velocidade amacia a entrada e a saída das curvas (a fluidez que o olho vê); os outros dois cortam a tremida.
+FILTRO = (1.5, 0.2, 0.002)
+# O zoom é planejado com o filtro de antes (mais justo): o filtro novo trabalha dentro desse zoom, sem pedir mais.
+FILTRO_PLANO = (0.0, 0.05, 0.002)
+MARGEM_PLANO = 1.1
+
+
+def _pesos(T, fps, c):
+    return ([(t * fps) ** 2 * c[0] for t in T], [(t * fps) ** 4 * c[1] for t in T],
+            [(t * fps) ** 6 * c[2] for t in T])
+
+
 def estabilizar(org, geo: Geo, fps, estab):
     """org: orientação de cada quadro (N×4). Devolve (stab N×4, fov N) — fov = 1/zoom."""
     a = ajustes(estab)
     suav = 0.4 + 1.6 * a["suavidade"] / 100
-    rampa_s = 0.5 + 3.5 * (100 - a["velocidade_zoom"]) / 100
+    rampa_s = 0.5 + 7.5 * (100 - a["velocidade_zoom"]) / 100    # 60 -> 3,5 s: o zoom quase não respira
     base = max(1.0, a["zoom_base"] / 100)
     teto = max(base, a["zoom_max"] / 100)
     giro = 1.0 + 3.0 * a["firmeza_horizonte"] / 100
@@ -424,24 +504,35 @@ def estabilizar(org, geo: Geo, fps, estab):
         hi = np.where(ok, hi, m)
     tab = lo.reshape(len(zs), 3)
     T = [suav, suav, suav * giro]
-    w2 = [(t * fps) ** 4 * 0.05 for t in T]
-    w3 = [(t * fps) ** 6 * 0.002 for t in T]
-    livre = _por_trechos(rel, rel - 9, rel + 9, w2, w3)
-    r = np.abs(livre - rel)[:, None, :] * 1.3 / np.maximum(tab[None], 1e-6)
+    # 1) o zoom: quanto o caminho de referência (livre) precisa desviar, com folga, em rampa lenta
+    livre = _caminho(rel, rel - 9, rel + 9, *_pesos(T, fps, FILTRO_PLANO))
+    r = np.abs(livre - rel)[:, None, :] * MARGEM_PLANO / np.maximum(tab[None], 1e-6)
     cabe = r.max(2) <= 1
     quer = np.where(cabe.any(1), zs[np.argmax(cabe, 1)], zs[-1])
     z1 = _rampa(np.clip(quer, base, teto), fps, rampa_s, teto)
-    k = 0.8
-    for _ in range(6):
-        F = np.stack([np.interp(z1, zs, tab[:, e]) for e in range(3)], 1) * k
-        p = _por_trechos(rel, rel - F, rel + F, w2, w3)
+    # 2) dentro desse zoom, o caminho mais macio que cabe. Onde o recorte ainda escapa, a folga aperta só ali
+    W = _pesos(T, fps, FILTRO)
+    k = np.full(n, 0.8)
+    raio = max(1, int(0.5 * fps))
+    for _ in range(10):
+        F = np.stack([np.interp(z1, zs, tab[:, e]) for e in range(3)], 1) * k[:, None]
+        p = _caminho(rel, rel - F, rel + F, *W)
         s = qmul(org, v2q(p - rel))
+        # 2ª passada, no referencial do caminho já achado: somar ângulos com desvio grande deixava passar um
+        # pouco do giro bruto (a tremida vazava); aqui o que falta corrigir é pequeno e a soma é exata
+        u = q2v(qmul(conj(s[:-1]), s[1:]))
+        U = np.vstack([np.zeros((1, 3)), np.cumsum(u, 0)])
+        rel2 = U - (p - rel)
+        p2 = _caminho(rel2, rel2 - F, rel2 + F, *W)
+        s = qmul(s, v2q(p2 - U))
         if nivel > 0:
             s = _nivelar(s, nivel)
         fm = geo.fov_max(matrizes(org, s))
-        if (fm >= f0 / z1 * 0.999).all():
+        falha = fm < f0 / z1 * 0.999
+        if not falha.any():
             break
-        k *= 0.9
+        k = np.where(_abrir(falha, raio), k * 0.88, k)
+        k = np.minimum(k, _gauss(k, raio / 2) + 1e-9)      # sem degrau no aperto
     precisa = np.maximum(f0 / fm, 1.0)
     z = _rampa(precisa, fps, rampa_s, max(teto, float(precisa.max())))
     if estab.get("corte_estatico"):
