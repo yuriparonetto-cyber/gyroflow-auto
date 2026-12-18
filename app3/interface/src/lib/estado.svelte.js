@@ -21,6 +21,7 @@ export const app = $state({
   clipeAberto: null,       // editor aberto por cima da tela
   excluir: null,           // confirmação aberta: { tipo: 'clipe' | 'projeto', id, nome }
   toasts: [],
+  entrega: null,           // estabilizados indo para a raiz do cartão: { nome, n, total, arquivo, pct }
   atualizacao: null,       // {v, url} quando há versão nova publicada
   gyro: { achou: true, loja: false },   // Gyroflow instalado; loja = o da App Store (só lê dentro da pasta dele)
   hsp: { suporta: false, instalado: false, permissao: false },   // HyperSmooth Pro (GoPro Player)
@@ -89,12 +90,20 @@ export function iniciarEventos() {
       case 'cartao': upsert(app.cartoes, d); break
       case 'cartao_ejetado': {
         const denovo = { txt: 'Ejetar', fn: () => ejetar(d.id) }
-        if (d.ok) toast(`Cartão ${d.nome} ejetado. Pode tirar.`, 'ok', null, 8)
+        if (d.ok) toast((d.copiados ? `${copiados(d.copiados)}. ` : '') + `Cartão ${d.nome} ejetado. Pode tirar.`, 'ok', null, 8)
         else if (d.faltam) toast(`O cartão ${d.nome} continua conectado: ${d.faltam} vídeo${d.faltam > 1 ? 's' : ''} dele não terminou${d.faltam > 1 ? 'ram' : ''}.`, 'info', denovo, 12)
         else toast(`Não consegui ejetar o cartão ${d.nome}: ${d.motivo}.`, 'erro', denovo, 15)
         break
       }
+      case 'cartao_entregando': app.entrega = d; break
+      case 'cartao_entregue':
+        app.entrega = null
+        if (d.motivo) toast(`Cartão ${d.nome}: ${d.motivo}.`, 'erro', null, 15)
+        else if (d.copiados && !d.ejeta) toast(`${copiados(d.copiados)} ${d.nome}.`, 'ok', { txt: 'Ejetar', fn: () => ejetar(d.id) }, 12)
+        break
       case 'cartao_saiu':
+        app.entrega = null
+        // falls through
       case 'cartao_ignorado':
       case 'cartao_importando':
         app.cartoes = app.cartoes.filter((c) => c.id !== d.id)
@@ -107,6 +116,7 @@ export function iniciarEventos() {
   })
 }
 
+const copiados = (n) => `${n} vídeo${n > 1 ? 's copiados' : ' copiado'} para o cartão`
 // botão Ejetar: o resultado chega pelo evento cartao_ejetado
 export const ejetar = (id) => post('cartoes/ejetar', { id }).catch((e) => toast(e.message, 'erro'))
 

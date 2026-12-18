@@ -39,6 +39,16 @@ video.write_bytes(b"x" * 5_000_000)
 print("tipo do disco T:", ctypes.windll.kernel32.GetDriveTypeW("T:\\"), "| na lista do app:", P.mounted_volumes())
 confere("cartão só com pastas de câmera é cartão", P.e_cartao(T))
 confere("o disco do sistema não é cartão", not P.e_cartao(Path("C:\\")))
+from nucleo.midia import entregar  # noqa: E402
+pronto = tmp / "GX010001_stabilized.mp4"
+pronto.write_bytes(bytes(range(256)) * 80_000)
+(T / pronto.name).write_bytes(b"de outra pessoa")
+alvo = entregar(pronto, T)
+confere("estabilizado copiado para a raiz, sem passar por cima", alvo.name == "GX010001_stabilized_2.mp4"
+        and alvo.read_bytes() == pronto.read_bytes() and (T / pronto.name).read_bytes() == b"de outra pessoa", alvo)
+confere("de novo não duplica", entregar(pronto, T) == alvo)
+confere("exFAT não é FAT32", not P.e_fat32(T))
+confere("com estabilizados na raiz continua sendo cartão", P.e_cartao(T))
 with open(video, "rb") as aberto:
     aberto.read(10)
     r = P.ejetar(T)

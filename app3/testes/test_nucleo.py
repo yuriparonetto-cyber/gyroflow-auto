@@ -1477,6 +1477,143 @@ class TesteEjetarSozinho(unittest.TestCase):
         self.assertEqual(len(v._fila), 2)
 
 
+class TesteEntregarNoCartao(unittest.TestCase):
+    """Modo automático com "Copiar os estabilizados para o cartão": vão para a RAIZ do cartão, e só então ele é ejetado."""
+    setUp, liga = TesteEjetarSozinho.setUp, TesteEjetarSozinho.liga
+    DOIS = ["GX010001_stabilized.mp4", "GX010002_stabilized.mp4"]
+
+    def tearDown(self):
+        TesteEjetarSozinho.tearDown(self)
+
+    def _ejeta(self, vol):
+        self.na_hora = self.raiz()
+        return TesteEjetarSozinho._ejeta(self, vol)
+
+    def raiz(self):
+        return sorted(p.name for p in self.cartao.iterdir() if p.is_file())
+
+    def prontos(self):
+        return [c["estado"] for c in self.estado.foto()["clipes"]] == ["pronto"] * 2
+
+    def acabou(self):
+        return esperar(lambda: self.vid not in self.car._a_ejetar)
+
+    def test_direto_copia_para_a_raiz_e_depois_ejeta(self):
+        self.liga(guardar_brutos=False, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual(self.na_hora, self.DOIS)                     # já estavam lá quando ejetou, sem sobra de .part
+        for c in self.estado.foto()["clipes"]:
+            s = Path(c["saida"])
+            self.assertEqual(s.read_bytes(), (self.cartao / s.name).read_bytes())
+            self.assertTrue(s.exists())                               # é cópia: o do computador continua
+            self.assertFalse(c["entregar"])
+        self.assertTrue(esperar(lambda: [a for a in self.avisos if "2 vídeo(s) copiado(s) para o cartão" in a and "pode tirar" in a]))
+        self.assertFalse([a for a in self.avisos if "Já pode tirar" in a])
+
+    def test_copiando_os_brutos_espera_estabilizar(self):
+        self.liga(RenderFalso(1.5), guardar_brutos=True, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual(self.ejetados[0][1], ["pronto", "pronto"])
+        self.assertEqual(self.na_hora, self.DOIS)
+        self.assertTrue([a for a in self.avisos if "Deixe o cartão conectado: no fim eu copio" in a])
+
+    def test_sem_ejetar_so_copia(self):
+        self.liga(guardar_brutos=False, entregar_no_cartao=True, ejetar_auto=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(self.prontos) and self.acabou())
+        self.assertEqual((self.raiz(), self.ejetados), (self.DOIS, []))
+        self.assertTrue(esperar(lambda: [a for a in self.avisos if "já pode ejetar" in a]))
+
+    def test_desligado_ou_manual_nao_escreve_no_cartao(self):
+        for prefs in ({"entregar_no_cartao": False}, {"entregar_no_cartao": True, "modo": "manual"}):
+            with self.subTest(prefs):
+                self.estado.vistos.clear()
+                self.saiu = False
+                self.liga(guardar_brutos=False, **prefs)
+                self.car.importar(self.vid)
+                self.assertTrue(self.acabou())
+                self.assertEqual(self.raiz(), [])
+
+    def test_nao_passa_por_cima_de_arquivo_dos_outros(self):
+        (self.cartao / self.DOIS[0]).write_bytes(b"outro video")
+        self.liga(guardar_brutos=False, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual((self.cartao / self.DOIS[0]).read_bytes(), b"outro video")
+        self.assertEqual(self.na_hora, [self.DOIS[0], "GX010001_stabilized_2.mp4", self.DOIS[1]])
+
+    def test_refeito_troca_a_versao_que_o_app_tinha_posto(self):
+        self.liga(guardar_brutos=False, entregar_no_cartao=True, ejetar_auto=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.raiz() == self.DOIS) and self.acabou())
+        antes = (self.cartao / self.DOIS[0]).read_bytes()
+        outro = video_teste(self.base / "outro.mp4", 1)
+        falso = RenderFalso()                                         # outros ajustes: o arquivo sai diferente
+        self.fila._render = lambda exe, src, *a, **k: falso(exe, outro, *a, **k)
+        self.car.refazer(self.vid)
+        self.assertTrue(esperar(lambda: (self.cartao / self.DOIS[0]).read_bytes() != antes) and self.acabou())
+        self.assertEqual(self.raiz(), self.DOIS)                      # trocou, não virou _2
+
+    def test_sem_espaco_avisa_e_nao_ejeta(self):
+        from nucleo import midia
+        antes = midia.shutil.disk_usage
+        midia.shutil.disk_usage = lambda p: antes(p)._replace(free=1000) if Path(p) == self.cartao else antes(p)
+        try:
+            self.liga(guardar_brutos=False, entregar_no_cartao=True)
+            self.car.importar(self.vid)
+            self.assertTrue(esperar(lambda: [a for a in self.avisos if "não cabe no cartão" in a]))
+            self.assertTrue(self.acabou())
+        finally:
+            midia.shutil.disk_usage = antes
+        self.assertEqual((self.raiz(), self.ejetados), ([], []))
+
+    def test_cartao_que_saiu_antes_recebe_quando_volta(self):
+        self.liga(RenderFalso(4), guardar_brutos=True, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.car._a_ejetar.get(self.vid, {}).get("marcado")))
+        self.saiu = True                                              # tirou para continuar gravando
+        self.assertTrue(esperar(lambda: [a for a in self.avisos if "O cartão saiu antes" in a]))
+        self.assertTrue(esperar(self.prontos))
+        self.assertEqual(self.raiz(), [])
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual(self.na_hora, self.DOIS)
+
+    def test_com_erro_copia_os_outros_e_o_cartao_fica(self):
+        falso = RenderFalso()
+
+        def um_quebra(exe, src, *a, **k):
+            if "0002" in str(src):
+                raise RuntimeError("falhou")
+            return falso(exe, src, *a, **k)
+        self.liga(um_quebra, guardar_brutos=False, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.raiz()) and self.acabou())
+        self.assertEqual((self.raiz(), self.ejetados), (self.DOIS[:1], []))
+
+    def test_disco_com_os_projetos_nao_recebe_nada(self):
+        self.estado.ajustar_prefs({"pasta_destino": str(self.cartao / "PROJETOS")})
+        self.liga(guardar_brutos=True, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(self.acabou() and esperar(self.prontos))
+        self.assertEqual((self.raiz(), self.ejetados), ([], []))
+
+    def test_cartao_com_estabilizados_na_raiz_continua_cartao(self):
+        e_cartao, antes = self._antes[2], P._midia_removivel
+        P._midia_removivel = lambda v: False                          # leitor que se apresenta como disco fixo
+        try:
+            for nome in ("GX019838_stabilized.mp4", "DJI_20261213113307_0001_D_stabilized.mp4", "mdb_h_12.bk",
+                         "Get_started_with_GoPro.url"):
+                (self.cartao / nome).write_bytes(b"x")
+            self.assertTrue(e_cartao(self.cartao))
+            (self.cartao / "entrega final.mp4").write_bytes(b"x")
+            self.assertFalse(e_cartao(self.cartao))
+        finally:
+            P._midia_removivel = antes
+
+
 class TesteContagem(unittest.TestCase):
     def test_contagem_manda_a_hora_e_comeca_sozinho(self):
         from nucleo.cartao import Cartoes

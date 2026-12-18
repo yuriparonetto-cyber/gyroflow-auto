@@ -1,7 +1,7 @@
 <script>
   // Tela de espera do modo automático: cartão → estabiliza → pronto, animado e ligado ao que está acontecendo.
   // fase: 'espera' (demonstração em laço) | 'cartao' (cartão plugado) | 'trabalhando' | 'pronto'
-  let { fase = 'espera', pct = null, nome = '', motor = 'Gyroflow' } = $props()
+  let { fase = 'espera', pct = null, nome = '', motor = 'Gyroflow', entrega = null } = $props()
   let foco = $state(null)          // etapa sob o mouse (0, 1, 2)
   let caixa = $state()
   let rx = $state(0), ry = $state(0)
@@ -13,6 +13,7 @@
   const ativa = $derived(foco ?? (fase === 'cartao' ? 0 : fase === 'trabalhando' ? 1 : fase === 'pronto' ? 2 : null))
   const demo = $derived(fase === 'espera' && foco === null)
   const legenda = $derived(foco !== null ? ETAPAS[foco].d
+    : entrega ? `Copiando para o cartão · ${entrega.n} de ${entrega.total} · ${Math.round(entrega.pct)}%`
     : fase === 'cartao' ? 'Cartão conectado: preparando os vídeos…'
     : fase === 'trabalhando' ? `${nome ? nome + ' · ' : ''}${motor}${pct != null ? ` · ${Math.round(pct)}%` : ''}`
     : fase === 'pronto' ? 'Tudo pronto. Plugue outro cartão quando quiser.'
@@ -81,7 +82,8 @@
       <b>{ETAPAS[2].t}</b>
     </button>
   </div>
-  {#key legenda}<p class="legenda" class:vivo={fase !== 'espera' || foco !== null}>{legenda}</p>{/key}
+  <!-- só o número mudou: troca no lugar, sem animar de novo -->
+  {#key legenda.replace(/\d+%/, '')}<p class="legenda" class:vivo={fase !== 'espera' || foco !== null}>{legenda}</p>{/key}
 </div>
 
 <style>

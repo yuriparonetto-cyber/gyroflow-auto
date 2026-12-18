@@ -143,13 +143,51 @@ def no_volume(clipe, vol):
     return any(raiz in Path(f).parents for f in (clipe.get("brutos") or clipe.get("partes") or []))
 
 
-def copiar(src: Path, dst: Path, progresso=None, cancelado=None):
-    """Copia conferindo o tamanho. Mesmo disco: link instantâneo. Nunca deixa arquivo pela metade."""
+def _mesmo_video(a: Path, b: Path):
+    """Mesmo tamanho e mesmo começo e fim (a data não serve: muda conforme o sistema do cartão)."""
+    tam = a.stat().st_size
+    if b.stat().st_size != tam:
+        return False
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        for pos in (0, max(0, tam - 1_000_000)):
+            fa.seek(pos)
+            fb.seek(pos)
+            if fa.read(1_000_000) != fb.read(1_000_000):
+                return False
+    return True
+
+
+def entregar(src: Path, raiz: Path, nossos=None, progresso=None, cancelado=None):
+    """Copia um vídeo pronto para a raiz do cartão e devolve onde ficou. Só passa por cima do que o próprio app
+    pôs lá antes (nossos: {nome: tamanho}, a versão anterior deste vídeo); de resto, nome repetido ganha _2, _3…"""
+    tam = src.stat().st_size
+    alvo, i = raiz / src.name, 2
+    while alvo.exists():
+        if _mesmo_video(src, alvo):
+            return alvo
+        if (nossos or {}).get(alvo.name) == alvo.stat().st_size:
+            break
+        alvo = raiz / f"{src.stem}_{i}{src.suffix}"
+        i += 1
+    if tam >= 2 ** 32 and P.e_fat32(raiz):
+        raise OSError("o cartão é FAT32, que não aceita vídeo de 4 GB ou mais")
+    falta = tam + 32_000_000 - shutil.disk_usage(raiz).free
+    if falta > 0:
+        raise OSError(f"não cabe no cartão (faltam {max(0.1, falta / 1e9):.1f} GB)".replace(".", ","))
+    copiar(src, alvo, progresso, cancelado, no_cartao=True)
+    if P.IS_MAC:      # o macOS deixa um "._nome" escondido ao lado, que aparece como vídeo quebrado em outros aparelhos
+        (raiz / f"._{alvo.name}").unlink(missing_ok=True)
+    return alvo
+
+
+def copiar(src: Path, dst: Path, progresso=None, cancelado=None, no_cartao=False):
+    """Copia conferindo o tamanho. Mesmo disco: link instantâneo. Nunca deixa arquivo pela metade.
+    no_cartao: grava de verdade a cada tanto (senão o progresso corre na frente e a ejeção é que espera)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() and dst.stat().st_size == src.stat().st_size:
+    if not no_cartao and dst.exists() and dst.stat().st_size == src.stat().st_size:
         return dst
     try:
-        if src.stat().st_dev == dst.parent.stat().st_dev:
+        if not no_cartao and src.stat().st_dev == dst.parent.stat().st_dev:
             os.link(src, dst)
             return dst
     except OSError:
@@ -167,6 +205,9 @@ def copiar(src: Path, dst: Path, progresso=None, cancelado=None):
                     break
                 b.write(bloco)
                 feito += len(bloco)
+                if no_cartao and (feito == total or feito % (128 * 1024 * 1024) == 0):
+                    b.flush()
+                    os.fsync(b.fileno())
                 if progresso:
                     progresso(feito / total * 100 if total else 100)
         shutil.copystat(src, tmp)

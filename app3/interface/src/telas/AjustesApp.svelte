@@ -43,7 +43,11 @@
       <Toggle ligado={app.prefs.auto_iniciar} onchange={(v) => salvar({ auto_iniciar: v })} />
     </div>
     <div class="item">
-      <div><b>Ejetar o cartão sozinho (modo automático)</b><div class="muted">Copiando para o projeto, ejeta assim que a cópia termina. Direto do cartão, ejeta depois de estabilizar todos. Se algum vídeo der erro ou outro programa estiver usando o cartão, ele continua conectado e o app avisa.</div></div>
+      <div><b>Copiar os estabilizados para o cartão (modo automático)</b><div class="muted">Quando todos ficam prontos, copia os vídeos exportados para a raiz do cartão. Não apaga nem substitui outros arquivos do cartão; se não couber, o app avisa. Deixe o cartão conectado até o fim, mesmo copiando os originais para o projeto.</div></div>
+      <Toggle ligado={!!app.prefs.entregar_no_cartao} onchange={(v) => salvar({ entregar_no_cartao: v })} />
+    </div>
+    <div class="item">
+      <div><b>Ejetar o cartão sozinho (modo automático)</b><div class="muted">Copiando para o projeto, ejeta assim que a cópia termina. Direto do cartão, ejeta depois de estabilizar todos. Com a cópia dos estabilizados ligada, ejeta depois dela. Se algum vídeo der erro ou outro programa estiver usando o cartão, ele continua conectado e o app avisa.</div></div>
       <Toggle ligado={app.prefs.ejetar_auto !== false} onchange={(v) => salvar({ ejetar_auto: v })} />
     </div>
   </section>

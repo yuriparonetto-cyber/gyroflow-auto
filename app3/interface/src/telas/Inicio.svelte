@@ -22,6 +22,7 @@
   const ordenados = $derived([...app.projetos].sort((a, b) => (b.criado || 0) - (a.criado || 0)))
   const recentes = $derived(todos ? ordenados : ordenados.slice(0, 8))
   const manual = $derived(app.prefs.modo === 'manual')
+  const entrega = $derived(!manual && !!app.prefs.entregar_no_cartao)
   const ejeta = $derived(!manual && app.prefs.ejetar_auto !== false)
   // modo automático: o fluxo animado mostra em que pé está (esperando, cartão plugado, trabalhando, acabou)
   let acabou = $state(false), tAcabou = 0, tinha = false
@@ -31,14 +32,14 @@
     if (agora) acabou = false
     tinha = agora
   })
-  const fase = $derived(atuais.length ? 'trabalhando' : app.cartoes.length ? 'cartao' : acabou ? 'pronto' : 'espera')
+  const fase = $derived(atuais.length ? 'trabalhando' : app.entrega ? 'pronto' : app.cartoes.length ? 'cartao' : acabou ? 'pronto' : 'espera')
   const hora = new Date().getHours()
   const saudacao = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite'
 </script>
 <div class="tela">
   <header>
     <div class="caps">{saudacao}</div>
-    <h1>{manual ? 'Pronto para estabilizar' : fase === 'trabalhando' ? 'Estabilizando sozinho' : fase === 'cartao' ? 'Cartão conectado' : 'Esperando o cartão'}</h1>
+    <h1>{manual ? 'Pronto para estabilizar' : fase === 'trabalhando' ? 'Estabilizando sozinho' : app.entrega ? 'Copiando para o cartão' : fase === 'cartao' ? 'Cartão conectado' : 'Esperando o cartão'}</h1>
     <p class="muted">Plugue o cartão da GoPro ou da DJI O4 Pro, ou arraste vídeos para cá.</p>
   </header>
 
@@ -50,14 +51,14 @@
         <div class="caps">Vídeos do cartão</div>
         <b>{app.prefs.guardar_brutos ? 'Copiar para o projeto' : 'Direto do cartão'}</b>
         <div class="muted">{app.prefs.guardar_brutos
-          ? `Os originais vão para a pasta BRUTOS do projeto.${ejeta ? '' : ' Pode tirar o cartão quando a cópia terminar.'}`
+          ? `Os originais vão para a pasta BRUTOS do projeto.${entrega ? ' Deixe o cartão conectado até o fim.' : ejeta ? '' : ' Pode tirar o cartão quando a cópia terminar.'}`
           : 'O app lê no próprio cartão e salva só o estabilizado. Deixe o cartão conectado até o fim.'}</div>
       </div>
       <CartaoModo tam="g" />
     </div>
     {#if !manual}
       <CartaoEjetar />
-      <FluxoAuto {fase} pct={atuais[0]?.progresso?.pct ?? null} nome={atuais[0]?.nome || ''}
+      <FluxoAuto {fase} entrega={atuais.length ? null : app.entrega} pct={atuais[0]?.progresso?.pct ?? null} nome={atuais[0]?.nome || ''}
         motor={atuais[0]?.ajustes?.estab?.motor === 'hsp' ? 'HyperSmooth Pro' : 'Gyroflow'} />
     {/if}
     {#each app.cartoes as c (c.id)}<CartaoAviso cartao={c} dentro />{:else}{#if manual}

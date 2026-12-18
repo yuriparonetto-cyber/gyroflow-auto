@@ -8,8 +8,10 @@ from . import gyro as G
 from . import plataforma as P
 from .base import eventos, log
 from .estado import ESTADOS_ATIVOS
-from .midia import RE_DJI, RE_GOPRO, camera_do_nome, chave_arquivo, copiar, ler_info, no_volume, nome_livre
+from .midia import (RE_DJI, RE_GOPRO, camera_do_nome, chave_arquivo, copiar, entregar, ler_info, no_volume,
+                    nome_livre)
 
+SAIU = "ele saiu no meio da cópia; quando voltar, eu termino"
 TENTATIVAS_EJETAR = 6     # o sistema às vezes segura o cartão por alguns segundos (Spotlight, antivírus, GoPro Player)
 
 
@@ -80,7 +82,7 @@ class Cartoes:
         self.visor = None          # quem faz a prévia (posto pelo Nucleo): larga o cartão antes da ejeção
         self._a_ejetar = {}        # id do cartão -> {"cids", "entrou", "vezes", "agora"}: ver _conferir_ejecao
         self._ejetados = set()     # saíram agora: o vigia trata como cartão novo se voltarem, mesmo na mesma volta
-        fila.vai_ejetar = lambda: any(self._vai_ejetar(v) for v in list(self._a_ejetar))
+        fila.vai_ejetar = lambda: any(self._vai_ejetar(v) or self._vai_entregar(v) for v in list(self._a_ejetar))
         threading.Thread(target=self._olhar, daemon=True, name="cartoes").start()
 
     def _olhar(self):
@@ -125,7 +127,7 @@ class Cartoes:
             lista = self.lista(arquivos)
         except OSError:
             return
-        self._retomar(str(vol))
+        self._retomar(str(vol), arquivos)
         conta = lambda s: sum(x["situacao"] == s for x in lista)
         cams = sorted({camera_do_nome(f.name) for f in arquivos}) or ["?"]
         aviso = {"id": str(vol), "nome": P.volume_label(vol), "camera": " + ".join(cams),
@@ -158,25 +160,37 @@ class Cartoes:
             t = self._timers.pop(vid, None)
         if t:
             t.cancel()
-        self._a_ejetar.pop(vid, None)
+        e = self._a_ejetar.pop(vid, None)
+        if e and e.get("faltou_entregar"):
+            log("O cartão saiu antes de eu copiar os estabilizados para ele. Quando ele voltar, eu termino.", "aviso")
+            P.notify(P.NOME_APP, "O cartão saiu antes da cópia dos estabilizados. Quando ele voltar, eu termino.")
         eventos.emitir("cartao_saiu", {"id": vid})
 
     # ------------------------------------------------------------ ejetar sozinho
-    def _retomar(self, vid):
+    def _retomar(self, vid, arquivos=()):
         """Cartão que acabou de aparecer: a prévia volta a poder ler dele e, se o app foi fechado no meio da
-        estabilização direta, os vídeos que voltaram para a fila contam para a ejeção."""
+        estabilização direta, os vídeos que voltaram para a fila contam para a ejeção. Também voltam os
+        estabilizados que faltou copiar para ele (o cartão saiu antes da hora)."""
         if getattr(self, "visor", None):
             self.visor.prender(vid)
         cids = {c["id"] for c in self._lendo(vid)}
+        if self.estado.prefs.get("entregar_no_cartao"):
+            donos = {self.estado.vistos.get(chave_arquivo(f)) for f in arquivos}
+            vivos = {c["id"] for c in self._trabalhando()}
+            cids |= {c["id"] for c in map(self.estado.clipe, donos - {None})
+                     if c and c.get("entregar") and (c["estado"] == "pronto" or c["id"] in vivos)}
         if cids:
             self._a_ejetar[vid] = {"cids": cids, "entrou": True}
 
-    def _lendo(self, vid):
-        """Clipes que ainda precisam do cartão: copiando, na fila ou estabilizando com os arquivos dele."""
+    def _trabalhando(self):
+        """Clipes copiando, na fila ou estabilizando."""
         f = self.fila.foto()
         na_fila = set(f["ordem"]) | set(f["atuais"])
-        return [c for c in self.estado.foto()["clipes"]
-                if (c["id"] in na_fila or c["estado"] in ESTADOS_ATIVOS) and no_volume(c, vid)]
+        return [c for c in self.estado.foto()["clipes"] if c["id"] in na_fila or c["estado"] in ESTADOS_ATIVOS]
+
+    def _lendo(self, vid):
+        """Os que ainda precisam do cartão: trabalhando com os arquivos dele."""
+        return [c for c in self._trabalhando() if no_volume(c, vid)]
 
     def _tem_projeto(self, vid):
         """Alguma pasta do app fica neste disco? (a pessoa trabalha num HD que também tem DCIM: não se ejeta)"""
@@ -185,31 +199,122 @@ class Cartoes:
         return any(Path(vid) == Path(p) or Path(vid) in Path(p).parents for p in pastas if p)
 
     def _vai_ejetar(self, vid):
+        return bool(self.estado.prefs.get("ejetar_auto", True)) and self._e_da_camera(vid)
+
+    def _vai_entregar(self, vid):
+        return bool(self.estado.prefs.get("entregar_no_cartao")) and self._e_da_camera(vid)
+
+    def _e_da_camera(self, vid):
+        """Modo automático, e este disco é cartão mesmo, sem projeto nele: dá para copiar para a raiz e ejetar."""
         e = self._a_ejetar.get(vid)
-        if not e or not self.automatico() or not self.estado.prefs.get("ejetar_auto", True):
+        if not e or not self.automatico():
             return False
         if "pode" not in e:
             e["pode"] = not self._tem_projeto(vid) and P.e_cartao(Path(vid))
         return e["pode"]
 
     def _conferir_ejecao(self):
-        """A cada volta do vigia: o cartão cujo trabalho acabou é ejetado.
-        Copiando para o projeto: assim que a cópia termina. Direto do cartão: quando todos ficam prontos.
+        """A cada volta do vigia: o cartão cujo trabalho acabou recebe os estabilizados (se pedido) e é ejetado.
+        Copiando para o projeto: assim que a cópia termina. Direto do cartão, ou com os estabilizados voltando para
+        ele: quando todos ficam prontos.
         Se algum vídeo que depende do cartão deu erro ou foi cancelado, ele fica: vai ser preciso para refazer."""
         for vid, e in list(self._a_ejetar.items()):
             if e.get("agora") or not e["entrou"] or self._lendo(vid):
                 continue
-            if not self._vai_ejetar(vid):
+            entrega = self._vai_entregar(vid)
+            if not entrega and not self._vai_ejetar(vid):
                 self._a_ejetar.pop(vid, None)
                 continue
-            falta = [c for c in map(self.estado.clipe, e["cids"]) if c and c["estado"] != "pronto" and no_volume(c, vid)]
-            if falta:
-                self._a_ejetar.pop(vid, None)
-                log(f"Deixei o cartão {P.volume_label(Path(vid))} conectado: {len(falta)} vídeo(s) dele não terminaram.", "aviso")
-                eventos.emitir("cartao_ejetado", {"id": vid, "nome": P.volume_label(Path(vid)), "ok": False, "faltam": len(falta)})
-                continue
-            e["agora"] = True      # fora do vigia: o sistema pode levar alguns segundos para responder
-            threading.Thread(target=self._ejetar, args=(vid,), daemon=True, name="ejetar").start()
+            if entrega:
+                for cid in e["cids"]:          # fica anotado no clipe: vale mesmo se o cartão sair ou o app fechar
+                    if "marcado" not in e and self.estado.clipe(cid):
+                        self.estado.mudar(cid, entregar=True)
+                e["marcado"] = e["faltou_entregar"] = True
+                if any(c["id"] in e["cids"] for c in self._trabalhando()):
+                    continue
+            e["agora"] = True      # fora do vigia: copiar leva tempo e o sistema pode demorar para responder
+            threading.Thread(target=self._fechar, args=(vid, e, entrega), daemon=True, name="ejetar").start()
+
+    def _fechar(self, vid, e, entrega):
+        """O trabalho com este cartão acabou: copia os estabilizados para a raiz dele e ejeta."""
+        nome, copiados, problema = P.volume_label(Path(vid)), 0, None
+        clipes = [c for c in map(self.estado.clipe, list(e["cids"])) if c]
+        falta = [c for c in clipes if c["estado"] != "pronto" and (entrega or no_volume(c, vid))]
+        if getattr(self, "visor", None):
+            self.visor.soltar(vid)
+        if entrega:
+            try:
+                copiados, problema = self._entregar(vid, e, nome, [c for c in clipes if c["estado"] == "pronto"])
+            except Exception as x:
+                problema = str(x)
+            if self._a_ejetar.get(vid) is not e:      # tiraram o cartão, ou mandaram refazer os vídeos dele
+                eventos.emitir("cartao_entregue", {"id": vid, "nome": nome, "ok": False, "saiu": True})
+                return
+            ejeta = not falta and not problema and self._vai_ejetar(vid)
+            eventos.emitir("cartao_entregue", {"id": vid, "nome": nome, "ok": not problema, "copiados": copiados,
+                                               "motivo": problema, "ejeta": ejeta})
+            if problema:
+                P.notify(P.NOME_APP, f"Cartão {nome}: {problema}.")
+        if not falta and not problema and self._vai_ejetar(vid):
+            return self._ejetar(vid, copiados)
+        self._a_ejetar.pop(vid, None)
+        if getattr(self, "visor", None):
+            self.visor.prender(vid)
+        if falta:
+            log(f"Deixei o cartão {nome} conectado: {len(falta)} vídeo(s) dele não terminaram.", "aviso")
+            eventos.emitir("cartao_ejetado", {"id": vid, "nome": nome, "ok": False, "faltam": len(falta)})
+        elif copiados and not problema:
+            P.notify(P.NOME_APP, f"{copiados} vídeo(s) copiado(s) para o cartão {nome}: já pode ejetar.")
+
+    def _entregar(self, vid, e, nome, clipes):
+        """Copia os vídeos prontos para a raiz do cartão. Devolve (quantos estão lá, o que deu errado ou None)."""
+        raiz, feitos, erros = Path(vid), 0, []
+        pares = [(c, Path(s)) for c in clipes for s in (c.get("saidas") or [c.get("saida")]) if s]
+        # tiraram o cartão, refizeram os vídeos dele, ou desligaram a opção no meio
+        parar = lambda: self._a_ejetar.get(vid) is not e or not self._vai_entregar(vid)
+        t0, acordado = time.time(), 0
+        if pares:
+            log(f"Copiando {len(pares)} estabilizado(s) para a raiz do cartão {nome}.")
+        for i, (c, src) in enumerate(pares, 1):
+            def andou(pct):
+                nonlocal acordado
+                if time.time() - acordado > 60:
+                    P.manter_acordado(90)
+                    acordado = time.time()
+                eventos.emitir("cartao_entregando", {"id": vid, "nome": nome, "n": i, "total": len(pares),
+                                                     "arquivo": src.name, "pct": round(pct, 1)})
+            andou(0)
+            nossos = (self.estado.clipe(c["id"]) or {}).get("no_cartao") or {}
+            try:
+                alvo = entregar(src, raiz, nossos, andou, parar)
+            except InterruptedError:
+                if self._a_ejetar.get(vid) is e:      # desligaram a opção: não volta a copiar quando plugar de novo
+                    for x in clipes:
+                        self.estado.mudar(x["id"], entregar=False)
+                    e["faltou_entregar"] = False
+                return feitos, None
+            except FileNotFoundError as x:
+                if not (raiz / "DCIM").is_dir():
+                    return feitos, SAIU
+                erros.append(f"{src.name}: o arquivo não está mais na pasta do projeto")
+                log(f"Não copiei {src.name} para o cartão: {x}.", "aviso")
+            except OSError as x:
+                if not (raiz / "DCIM").is_dir():
+                    return feitos, SAIU
+                motivo = {13: "o cartão está travado contra gravação", 30: "o cartão está travado contra gravação",
+                          28: "não cabe no cartão"}.get(x.errno, str(x))
+                erros.append(f"{src.name}: {motivo}")
+                log(f"Não copiei {src.name} para o cartão: {motivo}.", "aviso")
+            else:
+                feitos += 1
+                self.estado.mudar(c["id"], no_cartao={**nossos, alvo.name: alvo.stat().st_size})
+        for c in clipes:
+            if not any(x.startswith(Path(s).name + ":") for x in erros for s in (c.get("saidas") or [c.get("saida") or ""])):
+                self.estado.mudar(c["id"], entregar=False)
+        if feitos:
+            log(f"{feitos} estabilizado(s) na raiz do cartão {nome}, em {time.time() - t0:.0f} s.")
+        e["faltou_entregar"] = bool(erros)
+        return feitos, (erros[0] + (f" (e mais {len(erros) - 1})" if len(erros) > 1 else "")) if erros else None
 
     def ejetar(self, vid):
         """Pedido da pessoa (botão Ejetar)."""
@@ -217,6 +322,8 @@ class Cartoes:
             raise ValueError("esse cartão não está mais conectado")
         if self._lendo(vid):
             raise ValueError("ainda estou usando este cartão; ejete quando terminar")
+        if (self._a_ejetar.get(vid) or {}).get("agora"):
+            raise ValueError("já estou terminando com este cartão; espere um instante")
         with self._lock:
             t = self._timers.pop(vid, None)
         if t:
@@ -224,7 +331,7 @@ class Cartoes:
         self._a_ejetar[vid] = {"cids": set(), "entrou": True, "agora": True}
         threading.Thread(target=self._ejetar, args=(vid,), daemon=True, name="ejetar").start()
 
-    def _ejetar(self, vid):
+    def _ejetar(self, vid, copiados=0):
         nome, motivo = P.volume_label(Path(vid)), ""
         if getattr(self, "visor", None):
             self.visor.soltar(vid)
@@ -241,9 +348,11 @@ class Cartoes:
             ok, motivo = P.ejetar(Path(vid))
             if ok:
                 self._ejetados.add(vid)
+                e["faltou_entregar"] = False
                 log(f"Cartão {nome} ejetado: pode tirar.")
-                eventos.emitir("cartao_ejetado", {"id": vid, "nome": nome, "ok": True})
-                P.notify(P.NOME_APP, f"Cartão {nome} ejetado: pode tirar.")
+                eventos.emitir("cartao_ejetado", {"id": vid, "nome": nome, "ok": True, "copiados": copiados})
+                P.notify(P.NOME_APP, (f"{copiados} vídeo(s) copiado(s) para o cartão. " if copiados else "")
+                         + f"Cartão {nome} ejetado: pode tirar.")
                 return
         self._a_ejetar.pop(vid, None)
         if getattr(self, "visor", None):
@@ -251,6 +360,10 @@ class Cartoes:
         log(f"Não consegui ejetar o cartão {nome}: {motivo}.", "aviso")
         eventos.emitir("cartao_ejetado", {"id": vid, "nome": nome, "ok": False, "motivo": motivo})
         P.notify(P.NOME_APP, f"Não consegui ejetar o cartão {nome}: {motivo}.")
+
+    def copiando(self):
+        """Copiando estabilizados para um cartão agora? (não é hora de fechar o app)"""
+        return any(e.get("agora") and e.get("faltou_entregar") for e in list(self._a_ejetar.values()))
 
     def automatico(self):
         return self.estado.prefs.get("modo", "automatico") != "manual"
@@ -402,19 +515,25 @@ class Cartoes:
                 if iniciar:
                     self.fila.enfileirar(c["id"])
             ejeta = bool(ejecao) and self._vai_ejetar(cartao)     # então quem avisa que pode tirar é a ejeção
-            if guardar and ejeta:
+            entrega = bool(ejecao) and self._vai_entregar(cartao)
+            fim = "no fim eu copio os estabilizados para ele" + (" e ejeto" if ejeta else "") if entrega else \
+                "no fim eu ejeto" if ejeta else ""
+            if guardar and entrega:
+                log(f"Cópia terminada. Estabilizando {len(clipes)} vídeo(s). Deixe o cartão conectado: {fim}.")
+                P.notify(P.NOME_APP, f"Cópia terminada. Deixe o cartão conectado: {fim}.")
+            elif guardar and ejeta:
                 log(f"Cópia terminada: vou ejetar o cartão. Estabilizando {len(clipes)} vídeo(s).")
             elif guardar:
                 log(f"Cópia terminada: pode tirar o cartão. Estabilizando {len(clipes)} vídeo(s).")
                 P.notify(P.NOME_APP, "Cópia terminada — pode tirar o cartão.")
             elif copiar_brutos:
                 log(f"Direto do cartão: {len(clipes)} vídeo(s), sem copiar os originais para o computador. "
-                    "Deixe o cartão conectado até terminar" + (": no fim eu ejeto." if ejeta else ".") + (
+                    "Deixe o cartão conectado até terminar" + (f": {fim}." if fim else ".") + (
                         " (O Gyroflow da App Store só lê dentro da pasta dele: o app faz uma cópia passageira de um "
                         "vídeo por vez e apaga no fim. O Gyroflow do site gyroflow.xyz lê direto.)"
                         if P.IS_MAC and G.da_loja() else ""))
                 P.notify(P.NOME_APP, "Direto do cartão: deixe o cartão conectado até terminar"
-                         + (". No fim eu ejeto." if ejeta else "."))
+                         + (f": {fim}." if fim else "."))
             if ejecao:
                 ejecao["entrou"] = True
         except Exception as e:

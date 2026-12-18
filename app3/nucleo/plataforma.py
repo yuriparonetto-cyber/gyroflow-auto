@@ -352,7 +352,9 @@ def volume_label(vol: Path):
 
 # o que as câmeras deixam na raiz do cartão; um HD de trabalho sempre tem outras pastas
 _SO_DE_CAMERA = {"dcim", "misc", "private", "lost.dir", "mp_root", "avf_info", "android", "system volume information",
-                 "$recycle.bin", "get_started_with_gopro.url", "autorun.inf"}
+                 "$recycle.bin", "autorun.inf"}
+# arquivos soltos na raiz: atalhos e índices da câmera, e vídeos dela estabilizados (o app copia para lá)
+_SOLTO_DE_CAMERA = re.compile(r".+\.(url|db|log|bk)|(g[a-z0-9]{3}\d{4}|dji_\d).*\.(mp4|mov)(\.part)?", re.I)
 
 
 def _midia_removivel(vol: Path):
@@ -373,10 +375,26 @@ def e_cartao(vol: Path):
     except Exception:
         pass
     try:      # leitores que se apresentam como disco fixo: vale se só houver coisas de câmera na raiz
-        nomes = [p.name for p in Path(vol).iterdir() if not p.name.startswith(".")]
+        itens = [p for p in Path(vol).iterdir() if not p.name.startswith(".")]
+        return bool(itens) and all(p.name.lower() in _SO_DE_CAMERA
+                                   or (p.is_file() and _SOLTO_DE_CAMERA.fullmatch(p.name)) for p in itens)
     except OSError:
         return False
-    return bool(nomes) and all(n.lower() in _SO_DE_CAMERA for n in nomes)
+
+
+def e_fat32(vol: Path):
+    """Cartão em FAT (até 32 GB): não aceita arquivo de 4 GB ou mais. Na dúvida, deixa tentar."""
+    try:
+        if IS_WIN:
+            import ctypes
+            nome = ctypes.create_unicode_buffer(32)
+            ctypes.windll.kernel32.GetVolumeInformationW(str(vol)[:2] + "\\", None, 0, None, None, None, nome, 32)
+            return nome.value.upper().startswith("FAT")
+        import plistlib
+        r = subprocess.run(["diskutil", "info", "-plist", str(vol)], capture_output=True, timeout=20)
+        return plistlib.loads(r.stdout).get("FilesystemType") == "msdos"
+    except Exception:
+        return False
 
 
 def ejetar(vol: Path):
