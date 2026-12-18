@@ -44,6 +44,7 @@ PREFS_PADRAO = {
     "modo": "automatico",        # automatico: cartão e arrastar já estabilizam | manual: entram e esperam você exportar
     "auto_iniciar": True,        # cartão plugado: começa sozinho depois de alguns segundos
     "segundos_auto": 10,
+    "ejetar_auto": True,         # modo automático: ejeta o cartão quando a cópia (ou a estabilização direta) termina
     "guardar_brutos": True,      # copia os brutos para <Projeto>/BRUTOS (dá para refazer sem o cartão)
     "codec": "H.265/HEVC",
     "bitrate_mbps": None,        # bitrate do vídeo exportado em Mbps; None = o mesmo do original

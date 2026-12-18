@@ -4,6 +4,7 @@
   import { luz } from '../lib/efeitos.js'
   import CartaoModo from '../comp/CartaoModo.svelte'
   import CartaoAviso from '../comp/CartaoAviso.svelte'
+  import CartaoEjetar from '../comp/CartaoEjetar.svelte'
   import FluxoAuto from '../comp/FluxoAuto.svelte'
   import Progresso from '../comp/Progresso.svelte'
   import Botao from '../comp/Botao.svelte'
@@ -21,6 +22,7 @@
   const ordenados = $derived([...app.projetos].sort((a, b) => (b.criado || 0) - (a.criado || 0)))
   const recentes = $derived(todos ? ordenados : ordenados.slice(0, 8))
   const manual = $derived(app.prefs.modo === 'manual')
+  const ejeta = $derived(!manual && app.prefs.ejetar_auto !== false)
   // modo automático: o fluxo animado mostra em que pé está (esperando, cartão plugado, trabalhando, acabou)
   let acabou = $state(false), tAcabou = 0, tinha = false
   $effect(() => {
@@ -48,12 +50,13 @@
         <div class="caps">Vídeos do cartão</div>
         <b>{app.prefs.guardar_brutos ? 'Copiar para o projeto' : 'Direto do cartão'}</b>
         <div class="muted">{app.prefs.guardar_brutos
-          ? 'Os originais vão para a pasta BRUTOS do projeto. Pode tirar o cartão quando a cópia terminar.'
+          ? `Os originais vão para a pasta BRUTOS do projeto.${ejeta ? '' : ' Pode tirar o cartão quando a cópia terminar.'}`
           : 'O app lê no próprio cartão e salva só o estabilizado. Deixe o cartão conectado até o fim.'}</div>
       </div>
       <CartaoModo tam="g" />
     </div>
     {#if !manual}
+      <CartaoEjetar />
       <FluxoAuto {fase} pct={atuais[0]?.progresso?.pct ?? null} nome={atuais[0]?.nome || ''}
         motor={atuais[0]?.ajustes?.estab?.motor === 'hsp' ? 'HyperSmooth Pro' : 'Gyroflow'} />
     {/if}

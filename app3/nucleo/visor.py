@@ -16,7 +16,7 @@ from . import look as LK
 from . import plataforma as P
 from . import previa as PV
 from .base import CACHE, DADOS, eventos, log
-from .midia import FFMPEG, ler_info, tamanho_saida
+from .midia import FFMPEG, ler_info, no_volume, tamanho_saida
 
 PASTA = DADOS / "proxies"
 LARGURA_PROXY = 960
@@ -116,6 +116,7 @@ class Visor:
         self._exato_lock = threading.Lock()   # quadro exato: só um Gyroflow por vez, o mais novo vence
         self._exato_proc = None
         self._exato_vez = 0
+        self._soltos = set()        # cartões que vão ser ejetados: nada de ler deles em segundo plano
         PASTA.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._preparar_laco, daemon=True, name="proxies").start()
         threading.Thread(target=self._vigiar_sessoes, daemon=True, name="sessoes").start()
@@ -130,6 +131,24 @@ class Visor:
                 self._fila.remove(cid)
             self._fila.insert(0, cid) if primeiro else self._fila.append(cid)
         self._acorda.set()
+
+    # ------------------------------------------------------------ cartão saindo
+    def soltar(self, vol):
+        """O cartão vai ser ejetado: para o vídeo leve que estiver lendo dele (os arquivos abertos seguram o cartão)."""
+        self._soltos.add(str(vol))
+
+    def prender(self, vol):
+        """O cartão voltou (ou não saiu): o que ficou sem vídeo leve volta para a fila."""
+        if str(vol) not in self._soltos:
+            return
+        self._soltos.discard(str(vol))
+        for c in self.estado.foto()["clipes"]:
+            if not c.get("proxy") and c.get("estado") != "copiando" and no_volume(c, vol):
+                self.preparar(c["id"])
+
+    def _solto(self, cid):
+        c = self.estado.clipe(cid) if self._soltos else None
+        return bool(c) and any(no_volume(c, v) for v in list(self._soltos))
 
     def _preparar_laco(self):
         while True:
@@ -171,7 +190,7 @@ class Visor:
 
     def _preparar(self, cid):
         c = self.estado.clipe(cid)
-        if not c:
+        if not c or self._solto(cid):
             return
         c = self._somar_partes(self._lembrar_fonte(c))
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
@@ -207,7 +226,10 @@ class Visor:
                 ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, k)]
             rc = self._rodar_leve([FFMPEG, "-v", "error", "-y", *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []),
                                    *entrada, "-vf", f"scale={LARGURA_PROXY}:-2:flags=bicubic,format=yuv420p",
-                                   "-an", *enc, "-g", "12", "-color_range", "pc", "-movflags", "+faststart", str(tmp)])
+                                   "-an", *enc, "-g", "12", "-color_range", "pc", "-movflags", "+faststart", str(tmp)], cid)
+            if self._solto(cid):
+                tmp.unlink(missing_ok=True)
+                return
             if rc == 0 and tmp.exists():
                 tmp.replace(prox)
             else:
@@ -245,7 +267,7 @@ class Visor:
         self._mexendo_ate = time.monotonic() + 4.0
         return {}
 
-    def _rodar_leve(self, cmd):
+    def _rodar_leve(self, cmd, cid=None):
         """Roda o ffmpeg do vídeo leve sem disputar a máquina com a estabilização: enquanto a fila estiver
         trabalhando ele fica congelado e continua de onde parou quando ela terminar. (No Windows de teste, um take
         de 6 s que exportava em 51 s passou de 20 min com o vídeo leve de outro clipe rodando junto.)
@@ -255,6 +277,8 @@ class Visor:
         parado = False
         try:
             while proc.poll() is None:
+                if cid and self._solto(cid):      # o cartão vai ser ejetado: larga o arquivo agora
+                    break
                 # parado enquanto a fila renderiza ou enquanto a pessoa mexe na prévia: o original de 5.3K
                 # sai do mesmo disco e do mesmo decodificador, e pular na agulha levava ~3 s com os dois juntos
                 ocupada = (time.monotonic() < getattr(self, "_mexendo_ate", 0.0)
@@ -266,6 +290,7 @@ class Visor:
             if proc.poll() is None:      # saiu por erro no meio: não deixa o ffmpeg congelado para sempre
                 P.suspend(proc, False)
                 proc.kill()
+                proc.wait()
         return proc.returncode
 
     def _voo(self, cid, fontes):

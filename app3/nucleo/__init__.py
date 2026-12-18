@@ -33,6 +33,8 @@ class Nucleo:
         self.cartoes = Cartoes(self.estado, self.fila) if olhar_cartoes else None
         from .visor import Visor
         self.visor = Visor(self.estado)
+        if self.cartoes:
+            self.cartoes.visor = self.visor
         threading.Thread(target=self._novos_clipes, daemon=True, name="novos").start()
         from . import gyro as G
         for c in self.estado.foto()["clipes"]:
@@ -139,6 +141,8 @@ class Nucleo:
             return self.cartoes.refazer(d["id"])
         if rota == "cartoes/segurar":
             return self.cartoes.segurar(d["id"])
+        if rota == "cartoes/ejetar":
+            return self.cartoes.ejetar(d["id"])
         if rota == "cartoes/ignorar":
             return self.cartoes.ignorar(d["id"])
         if rota == "importar":

@@ -37,6 +37,7 @@ class Fila:
         self._fez = 0
         self._erros = 0
         self._diretos = 0   # prontos lidos direto do cartão (sem cópia no computador)
+        self.vai_ejetar = lambda: False   # o cartão vai ser ejetado sozinho? (quem sabe é o Cartoes)
         # clipes que estavam na fila quando o app fechou voltam para a fila
         for c in sorted(estado.foto()["clipes"], key=lambda c: c.get("criado", 0)):
             if c["estado"] == "na_fila":
@@ -141,12 +142,13 @@ class Fila:
             self._acorda.set()
 
     def _terminou(self):
+        ejeta = self.vai_ejetar()     # quem avisa que pode tirar é a ejeção: antes dela é cedo
         if self._erros:
             P.notify(P.NOME_APP, f"Terminou com {self._erros} erro(s). Veja o clipe marcado em vermelho.", "Basso")
         elif self._fez:
             P.notify(P.NOME_APP, f"Pronto: {self._fez} vídeo(s) estabilizado(s)."
-                     + (" Já pode tirar o cartão." if self._diretos else ""), "Glass")
-        if self._diretos and not self._erros:
+                     + (" Já pode tirar o cartão." if self._diretos and not ejeta else ""), "Glass")
+        if self._diretos and not self._erros and not ejeta:
             log("Tudo estabilizado direto do cartão: já pode tirar o cartão.")
         self._fez = self._erros = self._diretos = 0
 

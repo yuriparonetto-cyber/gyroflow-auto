@@ -137,6 +137,12 @@ def taxa_mbps(escolhida, original_bps):
     return int(min(max(round((original_bps or 100e6) / 1e6), 40), 200))
 
 
+def no_volume(clipe, vol):
+    """Os arquivos que o app lê deste clipe estão dentro deste cartão?"""
+    raiz = Path(vol)
+    return any(raiz in Path(f).parents for f in (clipe.get("brutos") or clipe.get("partes") or []))
+
+
 def copiar(src: Path, dst: Path, progresso=None, cancelado=None):
     """Copia conferindo o tamanho. Mesmo disco: link instantâneo. Nunca deixa arquivo pela metade."""
     dst.parent.mkdir(parents=True, exist_ok=True)

@@ -1345,6 +1345,138 @@ class TesteRegistroDoCartao(BaseExcluir, unittest.TestCase):
         self.assertEqual(Estado(self.base / "estado.json").recuperar_feitos(h), 0)
 
 
+class TesteEjetarSozinho(unittest.TestCase):
+    """Modo automático: cópia terminada, ou tudo estabilizado direto do cartão, ejeta o cartão. Nunca antes."""
+    def setUp(self):
+        from nucleo.cartao import Cartoes
+        self.base = Path(tempfile.mkdtemp(prefix="gfa3_ejetar_", dir=TMP))
+        self.cartao = self.base / "CARTAO"
+        pasta = self.cartao / "DCIM" / "100GOPRO"
+        pasta.mkdir(parents=True)
+        video_teste(pasta / "GX010001.MP4")
+        video_teste(pasta / "GX010002.MP4")
+        self.vid = str(self.cartao)
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.ajustar_prefs({"pasta_destino": str(self.base / "saida"), "auto_iniciar": False})
+        self.ejetados, self.respostas = [], []
+        self._antes = (P.mounted_volumes, P.ejetar, P.e_cartao, P.notify)
+        self.avisos = []
+        P.mounted_volumes = lambda: {} if self.saiu else {"CARTAO": self.cartao}
+        P.ejetar = self._ejeta
+        P.e_cartao = lambda v: True
+        P.notify = lambda t, m, *a: self.avisos.append(m)
+        self.saiu = False
+        self.Cartoes = Cartoes
+
+    def tearDown(self):
+        self.saiu = True
+        P.mounted_volumes, P.ejetar, P.e_cartao, P.notify = self._antes
+
+    def _ejeta(self, vol):
+        self.ejetados.append((str(vol), sorted(c["estado"] for c in self.estado.foto()["clipes"])))
+        r = self.respostas.pop(0) if self.respostas else (True, "")
+        self.saiu = r[0]
+        return r
+
+    def liga(self, render=None, **prefs):
+        self.estado.ajustar_prefs(prefs)
+        self.fila = Fila(self.estado, renderizar=render or RenderFalso(0.6))
+        self.car = self.Cartoes(self.estado, self.fila)
+        self.assertTrue(esperar(lambda: self.vid in self.car.vistos))
+
+    def test_copiando_ejeta_quando_a_copia_termina(self):
+        self.liga(RenderFalso(6), guardar_brutos=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertNotIn("copiando", self.ejetados[0][1])
+        self.assertNotEqual(self.ejetados[0][1], ["pronto", "pronto"])      # não esperou a estabilização
+        self.assertEqual(len(list((self.base / "saida").rglob("BRUTOS/*.MP4"))), 2)
+        self.assertTrue(esperar(lambda: self.vid not in self.car._a_ejetar))
+        self.assertFalse([a for a in self.avisos if "Cópia terminada" in a])   # quem diz "pode tirar" é a ejeção
+        self.assertTrue(esperar(lambda: [a for a in self.avisos if "ejetado: pode tirar" in a]))
+
+    def test_direto_so_ejeta_com_todos_prontos(self):
+        self.liga(guardar_brutos=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual(self.ejetados, [(self.vid, ["pronto", "pronto"])])
+
+    def test_desligado_ou_manual_nao_ejeta(self):
+        for prefs in ({"ejetar_auto": False}, {"modo": "manual", "ejetar_auto": True}):
+            with self.subTest(prefs):
+                self.estado.vistos.clear()
+                self.liga(guardar_brutos=True, **prefs)
+                self.car.importar(self.vid)
+                self.assertTrue(esperar(lambda: self.vid not in self.car._a_ejetar))
+                self.assertEqual(self.ejetados, [])
+
+    def test_video_com_erro_segura_o_cartao(self):
+        def quebra(*a, **k):
+            raise RuntimeError("falhou")
+        self.liga(quebra, guardar_brutos=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.vid not in self.car._a_ejetar))
+        self.assertEqual(self.ejetados, [])
+
+    def test_em_uso_tenta_de_novo_e_depois_avisa(self):
+        from nucleo import cartao as CT
+        antes, CT.TENTATIVAS_EJETAR = CT.TENTATIVAS_EJETAR, 2
+        try:
+            self.respostas = [(False, "em uso por Fotos"), (False, "em uso por Fotos")]
+            self.liga(guardar_brutos=True)
+            self.car.importar(self.vid)
+            self.assertTrue(esperar(lambda: [a for a in self.avisos if "em uso por Fotos" in a]))
+            self.assertEqual(len(self.ejetados), 2)
+            time.sleep(2.5)
+            self.assertEqual(len(self.ejetados), 2)        # não fica insistindo
+            self.car.ejetar(self.vid)                      # o botão tenta de novo
+            self.assertTrue(esperar(lambda: len(self.ejetados) == 3))
+        finally:
+            CT.TENTATIVAS_EJETAR = antes
+
+    def test_botao_nao_ejeta_com_o_cartao_em_uso(self):
+        self.liga(RenderFalso(4), guardar_brutos=False, ejetar_auto=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.fila.atual))
+        with self.assertRaises(ValueError):
+            self.car.ejetar(self.vid)
+        self.assertEqual(self.ejetados, [])
+
+    def test_disco_com_os_projetos_nunca_e_ejetado(self):
+        self.estado.ajustar_prefs({"pasta_destino": str(self.cartao / "PROJETOS")})
+        self.liga(guardar_brutos=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.vid not in self.car._a_ejetar))
+        self.assertEqual(self.ejetados, [])
+
+    def test_hd_de_trabalho_com_dcim_nao_e_cartao(self):
+        e_cartao, antes = self._antes[2], P._midia_removivel
+        try:
+            P._midia_removivel = lambda v: False
+            self.assertTrue(e_cartao(self.cartao))
+            (self.cartao / "PROJETO CLIENTE").mkdir()
+            self.assertFalse(e_cartao(self.cartao))
+            P._midia_removivel = lambda v: True
+            self.assertTrue(e_cartao(self.cartao))
+        finally:
+            P._midia_removivel = antes
+
+    def test_video_leve_larga_o_cartao(self):
+        from nucleo.visor import Visor
+        self.liga(guardar_brutos=False, ejetar_auto=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: [c["estado"] for c in self.estado.foto()["clipes"]] == ["pronto"] * 2))
+        v = object.__new__(Visor)
+        v.estado, v._soltos, v._fila, v._lock, v._acorda = self.estado, set(), [], threading.Lock(), threading.Event()
+        cid = self.estado.foto()["clipes"][0]["id"]
+        t0 = time.time()
+        threading.Timer(0.7, v.soltar, args=(self.vid,)).start()
+        self.assertNotEqual(v._rodar_leve(["sleep", "20"], cid), 0)
+        self.assertLess(time.time() - t0, 5)
+        v.prender(self.vid)                # o cartão voltou: os que ficaram sem vídeo leve entram de novo
+        self.assertEqual(len(v._fila), 2)
+
+
 class TesteContagem(unittest.TestCase):
     def test_contagem_manda_a_hora_e_comeca_sozinho(self):
         from nucleo.cartao import Cartoes
@@ -1353,6 +1485,7 @@ class TesteContagem(unittest.TestCase):
         (base / "DCIM" / "100GOPRO" / "GX010001.MP4").write_text("x")
         car = object.__new__(Cartoes)
         car.estado = Estado(base / "estado.json")
+        car.fila = Fila(car.estado, renderizar=RenderFalso())
         self.assertEqual(car.estado.prefs["segundos_auto"], 10)
         car.pendentes, car._timers, car._lock, chamou = {}, {}, threading.Lock(), []
         car.importar = chamou.append

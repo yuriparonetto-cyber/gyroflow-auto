@@ -350,6 +350,92 @@ def volume_label(vol: Path):
     return vol.name
 
 
+# o que as câmeras deixam na raiz do cartão; um HD de trabalho sempre tem outras pastas
+_SO_DE_CAMERA = {"dcim", "misc", "private", "lost.dir", "mp_root", "avf_info", "android", "system volume information",
+                 "$recycle.bin", "get_started_with_gopro.url", "autorun.inf"}
+
+
+def _midia_removivel(vol: Path):
+    if IS_WIN:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(str(vol)) == 2   # DRIVE_REMOVABLE
+    import plistlib
+    r = subprocess.run(["diskutil", "info", "-plist", str(vol)], capture_output=True, timeout=20)
+    d = plistlib.loads(r.stdout)
+    return bool(d.get("RemovableMedia")) or d.get("BusProtocol") == "Secure Digital"
+
+
+def e_cartao(vol: Path):
+    """É cartão (ou câmera) de verdade, e não um HD/SSD que por acaso tem uma pasta DCIM? Na dúvida, não é."""
+    try:
+        if _midia_removivel(vol):
+            return True
+    except Exception:
+        pass
+    try:      # leitores que se apresentam como disco fixo: vale se só houver coisas de câmera na raiz
+        nomes = [p.name for p in Path(vol).iterdir() if not p.name.startswith(".")]
+    except OSError:
+        return False
+    return bool(nomes) and all(n.lower() in _SO_DE_CAMERA for n in nomes)
+
+
+def ejetar(vol: Path):
+    """Ejeta o cartão como o Finder/Explorer faz, nunca à força: com algum programa usando, não ejeta.
+    Devolve (deu certo, motivo)."""
+    try:
+        return _ejetar_windows(vol) if IS_WIN else _ejetar_mac(vol)
+    except Exception as e:
+        return False, str(e)
+
+
+def _ejetar_mac(vol: Path):
+    if not os.path.ismount(vol):
+        return False, "o cartão não está mais conectado"
+    r = subprocess.run(["diskutil", "eject", str(vol)], capture_output=True, text=True, errors="replace", timeout=60)
+    if r.returncode == 0 or not os.path.ismount(vol):   # desmontado já é seguro tirar (há leitor que não "ejeta")
+        return True, ""
+    txt = (r.stderr or "") + (r.stdout or "")
+    m = re.search(r"dissented by PID \d+ \((.+?)\)", txt)
+    if m:
+        dono = re.search(r"/([^/]+)\.app/", m.group(1))
+        return False, f"em uso por {dono.group(1) if dono else Path(m.group(1)).name}"
+    return False, "em uso por outro programa" if "unmount" in txt.lower() else txt.strip()[:200]
+
+
+def _ejetar_windows(vol: Path):
+    """Trava, desmonta e ejeta o volume. A trava só é dada com todos os arquivos fechados: nada se perde."""
+    import ctypes
+    from ctypes import wintypes as W
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = W.HANDLE
+    k.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
+    k.DeviceIoControl.argtypes = [W.HANDLE, W.DWORD, ctypes.c_void_p, W.DWORD, ctypes.c_void_p, W.DWORD,
+                                  ctypes.POINTER(W.DWORD), ctypes.c_void_p]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    h = k.CreateFileW("\\\\.\\" + str(vol)[:2], 0x80000000 | 0x40000000, 1 | 2, None, 3, 0, None)
+    if not h or h == ctypes.c_void_p(-1).value:
+        return False, f"o Windows não deixou abrir o cartão (código {ctypes.get_last_error()})"
+    n = W.DWORD()
+
+    def manda(codigo, dados=None):
+        return bool(k.DeviceIoControl(h, codigo, dados, len(dados) if dados else 0, None, 0, ctypes.byref(n), None))
+    try:
+        for _ in range(6):
+            if manda(0x00090018):            # FSCTL_LOCK_VOLUME
+                break
+            time.sleep(0.5)
+        else:
+            return False, "em uso por outro programa"
+        if not manda(0x00090020):            # FSCTL_DISMOUNT_VOLUME
+            return False, f"o Windows não desmontou o cartão (código {ctypes.get_last_error()})"
+        manda(0x002D4804, b"\0")            # IOCTL_STORAGE_MEDIA_REMOVAL: libera a retirada
+        if not manda(0x002D4808):            # IOCTL_STORAGE_EJECT_MEDIA
+            return False, f"o leitor não aceitou ejetar (código {ctypes.get_last_error()})"
+        return True, ""
+    finally:
+        k.CloseHandle(h)
+
+
 # ---------------------------------------------------------------- avisos e janelas
 def _esc_as(s):
     return s.replace("\\", "\\\\").replace('"', '\\"')

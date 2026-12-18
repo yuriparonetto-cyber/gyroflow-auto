@@ -42,6 +42,10 @@
       <div><b>Começar sozinho ao plugar o cartão (modo automático)</b><div class="muted">Mostra o aviso e começa depois de {app.prefs.segundos_auto} s, se você não cancelar.</div></div>
       <Toggle ligado={app.prefs.auto_iniciar} onchange={(v) => salvar({ auto_iniciar: v })} />
     </div>
+    <div class="item">
+      <div><b>Ejetar o cartão sozinho (modo automático)</b><div class="muted">Copiando para o projeto, ejeta assim que a cópia termina. Direto do cartão, ejeta depois de estabilizar todos. Se algum vídeo der erro ou outro programa estiver usando o cartão, ele continua conectado e o app avisa.</div></div>
+      <Toggle ligado={app.prefs.ejetar_auto !== false} onchange={(v) => salvar({ ejetar_auto: v })} />
+    </div>
   </section>
   <div class="caps grupo">Exportação</div>
   <section>

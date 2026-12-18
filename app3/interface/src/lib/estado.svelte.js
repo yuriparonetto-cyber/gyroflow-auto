@@ -1,5 +1,5 @@
 // Estado da interface: espelho do núcleo, atualizado pelos eventos ao vivo.
-import { get, ouvir } from './api.js'
+import { get, ouvir, post } from './api.js'
 
 export const app = $state({
   pronto: false,
@@ -87,6 +87,13 @@ export function iniciarEventos() {
         }
         break
       case 'cartao': upsert(app.cartoes, d); break
+      case 'cartao_ejetado': {
+        const denovo = { txt: 'Ejetar', fn: () => ejetar(d.id) }
+        if (d.ok) toast(`Cartão ${d.nome} ejetado. Pode tirar.`, 'ok', null, 8)
+        else if (d.faltam) toast(`O cartão ${d.nome} continua conectado: ${d.faltam} vídeo${d.faltam > 1 ? 's' : ''} dele não terminou${d.faltam > 1 ? 'ram' : ''}.`, 'info', denovo, 12)
+        else toast(`Não consegui ejetar o cartão ${d.nome}: ${d.motivo}.`, 'erro', denovo, 15)
+        break
+      }
       case 'cartao_saiu':
       case 'cartao_ignorado':
       case 'cartao_importando':
@@ -99,6 +106,9 @@ export function iniciarEventos() {
     if (voltou) carregar()   // o núcleo reiniciou: pega tudo de novo
   })
 }
+
+// botão Ejetar: o resultado chega pelo evento cartao_ejetado
+export const ejetar = (id) => post('cartoes/ejetar', { id }).catch((e) => toast(e.message, 'erro'))
 
 let proxToast = 1
 const timersToast = new Map()

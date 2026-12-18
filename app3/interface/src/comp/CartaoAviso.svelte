@@ -1,6 +1,6 @@
 <script>
   // Cartão plugado: mostra o que tem de novo e começa sozinho depois de alguns segundos (dá para cancelar)
-  import { app } from '../lib/estado.svelte.js'
+  import { app, ejetar } from '../lib/estado.svelte.js'
   import { post } from '../lib/api.js'
   import Botao from './Botao.svelte'
   import Icone from './Icone.svelte'
@@ -60,6 +60,7 @@
   {:else}
     <div class="acoes">
       <Botao tipo="sutil" onclick={() => post('cartoes/ignorar', { id: cartao.id })}>Fechar</Botao>
+      <Botao tipo="fantasma" icone="ejetar" onclick={() => ejetar(cartao.id)}>Ejetar</Botao>
       <Botao tipo="fantasma" icone="refazer" onclick={() => post('cartoes/refazer', { id: cartao.id })}
         titulo="Estabiliza de novo os vídeos deste cartão com os ajustes atuais">Refazer mesmo assim</Botao>
     </div>
