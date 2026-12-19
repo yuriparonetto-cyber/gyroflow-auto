@@ -178,6 +178,9 @@ export const clipesAtuais = () =>
   (app.fila.atuais || (app.fila.atual ? [app.fila.atual] : [])).map((id) => app.clipes[id]).filter(Boolean)
 export const ATIVOS = ['copiando', 'na_fila', 'juntando', 'analisando', 'estabilizando', 'aplicando_cor']
 
+const MOTORES = { flowfpv: 'FlowFPV', hsp: 'HyperSmooth Pro' }
+export const nomeMotor = (m) => MOTORES[m] || 'Gyroflow'
+
 export const ESTADOS = {
   novo: { txt: 'Não iniciado', cor: 'var(--muted)' },
   copiando: { txt: 'Copiando do cartão', cor: 'var(--azul)' },

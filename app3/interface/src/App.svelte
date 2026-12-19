@@ -124,14 +124,16 @@
     {#if !app.pronto}
       <div class="carregando">{#if !erro}<Helice tam={54} />{/if}<span>{erro ? `Não conectou ao núcleo: ${erro}` : 'Ligando…'}</span></div>
     {:else}
-      {#key app.tela}
-        <div class="vista" class:troca={trocou} out:fade={{ duration: 80 }}>
-          {#if app.tela === 'inicio'}<Inicio />
-          {:else if app.tela === 'projeto'}<Projeto />
-          {:else if app.tela === 'historico'}<Historico />
-          {:else}<AjustesApp />{/if}
-        </div>
-      {/key}
+      <div class="vistas">
+        {#key app.tela}
+          <div class="vista" class:troca={trocou} out:fade={{ duration: 80 }}>
+            {#if app.tela === 'inicio'}<Inicio />
+            {:else if app.tela === 'projeto'}<Projeto />
+            {:else if app.tela === 'historico'}<Historico />
+            {:else}<AjustesApp />{/if}
+          </div>
+        {/key}
+      </div>
     {/if}
     <FilaGaveta />
     <Editor />
@@ -209,7 +211,9 @@
   .vista.troca :global(.tela > *:nth-child(4)) { animation-delay: 120ms; }
   .vista.troca :global(.tela > *:nth-child(n + 5)) { animation-delay: 160ms; }
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-  .vista { flex: 1; overflow: auto; }
+  /* na troca, a tela que sai e a que entra ficam uma sobre a outra: lado a lado elas dividiam a altura e abria um vão */
+  .vistas { position: relative; flex: 1; min-height: 0; }
+  .vista { position: absolute; inset: 0; overflow: auto; }
   .carregando { flex: 1; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; color: var(--muted); }
   /* a tela se montando depois da abertura: cada peça entra acesa e assenta */
   .monta aside > :not(.marca), .monta nav button, .monta main :global(.tela > *), .monta .carregando { animation: monta 720ms var(--suave) both; }

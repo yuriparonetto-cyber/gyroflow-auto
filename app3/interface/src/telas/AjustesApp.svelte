@@ -22,6 +22,8 @@
     <div class="caps">Ajustes do app</div>
     <h1>Como o app trabalha</h1>
   </header>
+  <div class="colunas">
+  <div class="col">
   <div class="caps grupo">Cartão</div>
   <section>
     <div class="item">
@@ -51,6 +53,8 @@
       <Toggle ligado={app.prefs.ejetar_auto !== false} onchange={(v) => salvar({ ejetar_auto: v })} />
     </div>
   </section>
+  </div>
+  <div class="col">
   <div class="caps grupo">Exportação</div>
   <section>
     <div class="item">
@@ -83,10 +87,18 @@
       <Botao onclick={async () => { const p = await nativo()?.escolher_app(); if (p) salvar({ gyroflow: p }) }}>Escolher</Botao>
     </div>
   </section>
+  </div>
+  </div>
   <p class="dim">FlowFPV {app.versao} · by Paroneto</p>
 </div>
 <style>
-  .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 860px; }
+  .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 860px; margin: 0 auto; }
+  .colunas, .col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  /* janela larga: duas colunas em vez de metade da tela vazia */
+  @media (min-width: 1400px) {
+    .tela { max-width: 2400px; }
+    .colunas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+  }
   h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.02em; }
   section { border-radius: var(--r4); background: var(--surf); border: 1px solid var(--linha); box-shadow: var(--relevo); }
   .item { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 16px 20px; border-bottom: 1px solid var(--linha); }

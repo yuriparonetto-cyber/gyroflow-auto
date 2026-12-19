@@ -28,7 +28,7 @@
   </div>
 </div>
 <style>
-  .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 1000px; }
+  .tela { padding: 28px 36px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 2400px; margin: 0 auto; }
   header { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; }
   h1 { font-size: 28px; margin: 4px 0; letter-spacing: -.02em; }
   p { margin: 0; max-width: 620px; }
@@ -42,4 +42,6 @@
   .erro .ic, .erro .msg { color: var(--erro); }
   .aviso .ic { color: var(--aviso); }
   .msg { flex: 1; user-select: text; }
+  /* janela larga: a hora vem antes do texto, senão ficaria longe dele */
+  @media (min-width: 1300px) { .ic { order: -2; } .item .dim { order: -1; min-width: 92px; } }
 </style>

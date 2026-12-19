@@ -1,6 +1,6 @@
 <script>
   // O mesmo vídeo do card, numa linha da lista (modo lista do projeto)
-  import { app, ATIVOS, ESTADOS, tempo } from '../lib/estado.svelte.js'
+  import { app, ATIVOS, ESTADOS, nomeMotor, tempo } from '../lib/estado.svelte.js'
   import { post, arquivo } from '../lib/api.js'
   import Etiqueta from './Etiqueta.svelte'
   import Progresso from './Progresso.svelte'
@@ -12,7 +12,7 @@
   const aj = $derived(clipe.ajustes || {})
   const info = $derived(clipe.info || {})
   const podeIniciar = $derived(['novo', 'desatualizado', 'erro', 'cancelado'].includes(clipe.estado))
-  const motor = $derived(aj.estab?.motor === 'hsp' ? 'HyperSmooth Pro' : 'Gyroflow')
+  const motor = $derived(nomeMotor(aj.estab?.motor))
   const cortes = $derived(aj.corte?.trechos?.length || 0)
   function clique(e) {
     if (marcando || e.metaKey || e.ctrlKey || e.shiftKey) onmarcar?.(e)
