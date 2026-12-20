@@ -15,6 +15,7 @@ from . import proprio as PR
 from . import look as LK
 from .base import CACHE, eventos, log
 from .estado import assinatura, trechos_marcados
+from .leitor import largar
 from .midia import devolver_metadados, juntar, ler_info, taxa_mbps
 
 
@@ -355,6 +356,7 @@ class Fila:
                     while final.exists() and str(final) not in antigos:
                         final = pasta / f"{Path(nome).stem}_{datetime.now():%H%M%S}{'' if k == 1 else f'_{k}'}.mp4"
                         k += 1
+                    largar(final)
                     shutil.move(str(out), str(final))
                 parcial = None
                 finais.append(str(final))
@@ -364,6 +366,7 @@ class Fila:
             for x in antigos:
                 if x not in finais and Path(x).exists() and Path(x).parent == Path(finais[0]).parent:
                     try:
+                        largar(x)
                         P.para_lixo(Path(x))
                     except Exception:
                         pass

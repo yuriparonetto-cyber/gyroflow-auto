@@ -6,6 +6,7 @@ from pathlib import Path
 from . import plataforma as P
 from .base import DADOS, log
 from .estado import ARQ_PROJETO
+from .leitor import largar
 
 
 def _do_app(c, projeto):
@@ -52,6 +53,7 @@ def _limpar(estado, clipes, projetos, arquivos):
             if str(f) in usados or not f.exists():
                 continue
             try:
+                largar(f)
                 P.para_lixo(f)
                 foram += 1
             except Exception as e:

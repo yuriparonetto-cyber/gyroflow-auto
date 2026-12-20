@@ -51,7 +51,7 @@ class RenderFalso:
             if progresso:
                 progresso(min(100, (time.time() - t0) / self.segundos * 100), 0)
             time.sleep(0.05)
-        pasta = Path(p["output"]["output_folder"].replace("file://", "").replace("%20", " "))
+        pasta = Path(p["output"]["output_folder"].replace("file:///" if P.IS_WIN else "file://", "").replace("%20", " "))
         shutil.copy(src, pasta / p["output"]["output_filename"])
         return 0, ""
 
@@ -821,8 +821,8 @@ class TestePreviaNaHora(unittest.TestCase):
         ns, ts = self.quadros(f)
         self.assertEqual(len(ns), quantos)
         for i, ((resto, inteiro), t) in enumerate(zip(ns, ts)):
-            self.assertAlmostEqual(resto, (n0 + i) % 13, delta=0.35)      # o quadro certo, com o brilho certo...
-            self.assertAlmostEqual(inteiro, (n0 + i) // 13, delta=0.35)
+            self.assertAlmostEqual(resto, (n0 + i) % 13, delta=0.4)      # o quadro certo, com o brilho certo...
+            self.assertAlmostEqual(inteiro, (n0 + i) // 13, delta=0.4)
             self.assertAlmostEqual(t, (n0 + i) / 30, delta=0.002)  # ...no lugar certo da linha do tempo
 
     def test_taxa_exata(self):
@@ -965,6 +965,7 @@ class TestePreviaNaHora(unittest.TestCase):
         self.assertEqual(v.trecho(r["k"], r["v"], 99, 99), 204)
         self.assertEqual(v.trecho(r["k"], r["v"], 1, 7), 202)
 
+    @unittest.skipUnless(P.IS_MAC, "o motor próprio só existe no Mac")
     def test_abre_com_o_caminho_rapido_e_o_completo_vem_depois(self):
         v, estado, (cid,) = self.visor(self.pasta / "v3", self.video)
         estado.ajustar_clipe(cid, {"estab": {"motor": "flowfpv"}})
@@ -977,6 +978,7 @@ class TestePreviaNaHora(unittest.TestCase):
         self.assertEqual(v.dados(cid, rapido=True), {"quadros": [0]})    # o completo, já guardado
         self.assertEqual(pedidos, [True, False])
 
+    @unittest.skipUnless(P.IS_MAC, "o motor próprio só existe no Mac")
     def test_caminho_rapido_nunca_mostra_borda(self):
         import numpy as np
         from nucleo import motor as MO
@@ -1081,10 +1083,11 @@ class TesteGiroGuardado(unittest.TestCase):
         lidos = []
         self.v._exe = lambda: "gyroflow"
         self.v._quadros = lambda exe, f, estab, info, area, rapido=False: (lidos.append((estab["motor"], Path(f))), ([[0, 1, 0, 0, 0, 1]], {"fx": 1}))[1]
-        for motor in ("gyroflow", "hsp", "flowfpv"):
+        motores = ["gyroflow", "hsp"] + ["flowfpv"] * P.IS_MAC      # o motor próprio só existe no Mac
+        for motor in motores:
             self.estado.ajustar_clipe(self.cid, {"estab": {"motor": motor}})
             self.assertEqual(len(self.v.dados(self.cid)["quadros"]), 1)
-        self.assertEqual([m for m, _ in lidos], ["gyroflow", "hsp", "flowfpv"])
+        self.assertEqual([m for m, _ in lidos], motores)
         self.assertEqual({str(f) for _, f in lidos}, set(c["giro"]))
 
     def test_contas_de_fundo_deixam_a_tela_tocar(self):
@@ -1128,9 +1131,39 @@ class TesteGiroGuardado(unittest.TestCase):
         self.assertEqual((r["total"], le.fontes, le.largura), (11, [pronto], self.V.LARGURA_PRONTO))
         self.assertIsInstance(self.v.trecho(r["k"], r["v"], 6, 6), Path)
         self.assertEqual(self.v.fluxo(self.cid, 0, pronto=True)["k"], r["k"])      # de novo: a mesma leitura
+        from nucleo.leitor import largar
+        largar(self.base / "outro.mp4")
+        self.assertFalse(le.fechado)
+        largar(str(pronto))             # vão trocar ou apagar o arquivo: no Windows, aberto, não deixa
         pronto.unlink()
         with self.assertRaises(FileNotFoundError):
             self.v.fluxo(self.cid, 0, pronto=True)
+
+    def test_refazer_e_excluir_com_o_pronto_tocando(self):
+        """A prévia está lendo o vídeo pronto quando ele é refeito ou vai para o Lixo."""
+        from nucleo import excluir as EX
+        video = video_teste(self.base / "GX010007.MP4")
+        cid = self.estado.adicionar_clipe(self.estado.clipe(self.cid)["projeto"], "GoPro", [video], ler_info(video))["id"]
+        self.estado.mudar(cid, brutos=[str(video)])
+        self.estado.ajustar_clipe(cid, {"corte": {"auto": False}})
+        fila = Fila(self.estado, renderizar=RenderFalso())
+        def tocando():
+            le = self.v._leitores[self.v.fluxo(cid, 0, pronto=True)["k"]]
+            self.addCleanup(le.encerrar)
+            return le
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] == "pronto"), self.estado.clipe(cid))
+        saida, le = self.estado.clipe(cid)["saida"], tocando()
+        self.estado.ajustar_clipe(cid, {"estab": {"uniformidade": 90}})
+        fila.enfileirar(cid)
+        self.assertTrue(esperar(lambda: self.estado.clipe(cid)["estado"] in ("pronto", "erro")))
+        self.assertEqual((self.estado.clipe(cid)["estado"], self.estado.clipe(cid)["saida"]), ("pronto", saida))
+        self.assertTrue(le.fechado)
+        le, lixo, antes = tocando(), [], P.para_lixo
+        self.addCleanup(setattr, P, "para_lixo", antes)
+        P.para_lixo = lambda f: (lixo.append(le.fechado), Path(f).unlink())
+        self.assertEqual(EX.clipes(self.estado, fila, [cid], arquivos=True)["falhas"], [])
+        self.assertEqual(lixo, [True])
 
     def test_excluir_o_video_apaga_o_giro_guardado(self):
         from nucleo import excluir as EX

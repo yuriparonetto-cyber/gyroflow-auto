@@ -11,6 +11,7 @@ import struct
 import subprocess
 import threading
 import time
+import weakref
 from pathlib import Path
 
 from . import plataforma as P
@@ -20,6 +21,17 @@ QUADROS = 12        # por pedaço: cada um começa num quadro-chave, então pula
 ADIANTE_S = 20      # lendo só porque a tela pediu: para quando estiver isto à frente da agulha
 LARGURA = 960
 NA_PLACA = {"yuv420p": "nv12", "yuvj420p": "nv12", "yuv420p10le": "p010le"}   # formatos que a placa do Mac reduz
+
+
+_VIVOS = weakref.WeakSet()
+
+
+def largar(*arquivos):
+    """Vão trocar ou apagar estes arquivos: a prévia para de ler. No Windows um arquivo aberto não deixa."""
+    alvos = {Path(x) for x in arquivos}
+    for le in list(_VIVOS):
+        if not le.fechado and alvos.intersection(le.fontes):
+            le.encerrar()
 
 
 def taxa(fps):
@@ -72,6 +84,7 @@ class Leitor:
         self.erro, self.fechado = "", False
         self._cond = threading.Condition()
         self._proc = self._vem = None    # processo lendo e o próximo pedaço que ele entrega
+        _VIVOS.add(self)
         self._sem_placa = False
         self._aperto = 0.0
         self.pasta.mkdir(parents=True, exist_ok=True)
