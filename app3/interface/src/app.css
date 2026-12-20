@@ -89,6 +89,7 @@ input:focus-visible, button:focus-visible, [tabindex]:focus-visible {
 /* texto de "trabalhando": uma faixa de luz atravessa as letras */
 .brilha { background: linear-gradient(100deg, var(--muted) 35%, #fff 50%, var(--muted) 65%) 0 0 / 220% 100%; -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent; animation: brilha 2.2s linear infinite; }
+html.leve .brilha { animation: none; }
 @keyframes brilha { from { background-position: 120% 0; } to { background-position: -100% 0; } }
 
 /* troca de tela: cada bloco sobe do desfoque, um depois do outro */

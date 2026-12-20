@@ -43,8 +43,8 @@
   {/each}
 </div>
 <style>
-  .pilha { position: fixed; top: 10px; left: calc(50% + 116px); translate: -50% 0; z-index: 70;
-    width: min(680px, calc(100vw - 300px)); pointer-events: none; transition: height var(--medio) var(--suave); }
+  .pilha { position: fixed; top: calc(10px + var(--topo, 0px)); left: calc(50% + 116px); translate: -50% 0; z-index: 70;
+    width: min(680px, calc(100vw - 300px)); pointer-events: none; transition: height var(--medio) var(--suave), top var(--medio) var(--suave); }
   .pilha.aberta { pointer-events: auto; }
   .toast { --c: var(--ciano); --c-fundo: rgba(34, 211, 238, .14);
     position: absolute; top: 0; left: 50%; translate: -50% 0; width: max-content; max-width: 100%;

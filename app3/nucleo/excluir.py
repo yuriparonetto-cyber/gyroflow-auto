@@ -1,5 +1,6 @@
 """Excluir vídeos e projetos. Por padrão só saem do app; com `arquivos` o que o app criou (o estabilizado e a cópia em
 BRUTOS) vai para o Lixo. Nunca toca no cartão, em vídeo arrastado de outra pasta nem em arquivo que o app não criou."""
+import shutil
 from pathlib import Path
 
 from . import plataforma as P
@@ -27,7 +28,8 @@ def _em_uso(estado):
 def _limpar(estado, clipes, projetos, arquivos):
     """Depois que os clipes saíram do estado. Devolve quantos foram para o Lixo e os que não deu."""
     usados = _em_uso(estado)
-    leves = {c.get(k) for c in estado.foto()["clipes"] for k in ("proxy", "miniatura", "tira")}
+    sobram = estado.foto()["clipes"]
+    leves = {c.get(k) for c in sobram for k in ("proxy", "miniatura", "tira")} | {g for c in sobram for g in c.get("giro") or []}
     foram, falhas = 0, []
     for c in clipes:
         for k in ("proxy", "miniatura", "tira"):   # vídeo leve da prévia: é só cache do app
@@ -35,6 +37,15 @@ def _limpar(estado, clipes, projetos, arquivos):
             if f and f not in leves and Path(f).parent == DADOS / "proxies":
                 try:
                     Path(f).unlink(missing_ok=True)
+                    shutil.rmtree(Path(f).with_name(Path(f).name.split(".")[0] + ".leitor"), ignore_errors=True)
+                    if k == "proxy":                   # e o que a câmera gravou, se já foi trocado pelo mais nítido
+                        Path(f).with_name(Path(f).name.split(".")[0] + ".camera.mp4").unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for g in c.get("giro") or []:              # o giro guardado para mudar os ajustes sem o cartão
+            if g not in leves and Path(g).parent == DADOS / "proxies":
+                try:
+                    Path(g).unlink(missing_ok=True)
                 except OSError:
                     pass
         for f in _do_app(c, projetos.get(c["projeto"])) if arquivos else []:

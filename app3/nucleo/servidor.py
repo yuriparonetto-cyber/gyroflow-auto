@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import plataforma as P
 from .base import CACHE, DADOS, HISTORICO, eventos
 
-VERSAO = "3.6.6"
+VERSAO = "3.6.7"
 
 
 class Servidor:
@@ -44,6 +44,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):   # sem barulho no terminal
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:      # a tela largou o pedido no meio (pulou para outro ponto): normal
+            pass
+
     # ------------------------------------------------------------ util
     def _q(self):
         return parse_qs(urlparse(self.path).query)
@@ -73,13 +79,17 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ GET
     def do_GET(self):
         rota = urlparse(self.path).path
-        if rota.startswith("/api/") or rota in ("/arquivo", "/quadro"):
+        if rota.startswith("/api/") or rota in ("/arquivo", "/quadro", "/trecho"):
             if not self._autorizado():
                 return self._json({"erro": "sem chave"}, 403)
             if rota == "/api/eventos":
                 return self._sse()
             if rota == "/arquivo":
                 return self._arquivo(unquote((self._q().get("c") or [""])[0]))
+            if rota == "/trecho":   # pedaço do original lido a partir da agulha
+                q = self._q()
+                f = self.servidor.nucleo.visor.trecho(q["k"][0], q["v"][0], int(q["i"][0]), int(q["de"][0]))
+                return self._vazio(f) if isinstance(f, int) else self._enviar(f)
             if rota == "/quadro":   # quadro da reprodução feita pelo Gyroflow
                 q = self._q()
                 f = self.servidor.nucleo.visor.quadro(q["token"][0], int(q["n"][0]))
@@ -149,9 +159,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _arquivo(self, caminho):
         p = Path(caminho)
-        if not caminho or not p.is_file() or not self._permitido(p):
+        if not caminho or not p.is_file() or not self._permitido(p) or self.servidor.nucleo.visor.saindo(p):
             return self._json({"erro": "arquivo não disponível"}, 404)
-        self._enviar(p)
+        self._enviar(p, parar=lambda: self.servidor.nucleo.visor.saindo(p))
 
     def _estatico(self, rota):
         base = self.servidor.pasta_interface
@@ -162,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             alvo = base / "index.html"   # rotas da interface
         self._enviar(alvo, cache=rota.startswith("/assets/"))
 
-    def _enviar(self, p: Path, cache=False):
+    def _enviar(self, p: Path, cache=False, parar=lambda: False):
         tam = p.stat().st_size
         tipo = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         ini, fim = 0, tam - 1
@@ -186,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
                 f.seek(ini)
                 falta = fim - ini + 1
                 while falta > 0:
+                    if parar():        # vão ejetar o cartão: larga o arquivo no meio
+                        self.close_connection = True
+                        break
                     bloco = f.read(min(1024 * 1024, falta))
                     if not bloco:
                         break

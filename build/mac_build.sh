@@ -36,6 +36,8 @@ for t in ffmpeg ffprobe; do
 done
 echo "• mp4_merge"
 curl -fsSL "https://github.com/gyroflow/mp4-merge/releases/download/v0.1.11/$MERGE" -o "$C/Resources/bin/mp4_merge"
+echo "• corgpu (cor na placa de vídeo)"
+swiftc -O -target "$ARCH-apple-macos12" "$HERE/build/corgpu.swift" -o "$C/Resources/bin/corgpu"
 chmod +x "$C/Resources/bin/"*
 
 echo "• código do app ($VER)"
@@ -66,7 +68,7 @@ then
   cp -f "$R/app/luts/"*.cube "$APP/luts/"
   mkdir -p "$APP/tkdnd" && cp -R "$R/app/tkdnd/"* "$APP/tkdnd/" 2>/dev/null
 fi
-for t in ffmpeg ffprobe mp4_merge; do ln -sfn "$R/bin/$t" "$APP/bin/$t"; done
+for t in ffmpeg ffprobe mp4_merge corgpu; do [ -e "$R/bin/$t" ] && ln -sfn "$R/bin/$t" "$APP/bin/$t"; done
 export GFA_BUNDLE="$B"
 cd "$APP"
 exec "$PY" -u "$APP/painel.pyw" 2>>"$HOME/Library/Logs/GyroflowAuto.err"

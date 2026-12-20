@@ -21,8 +21,10 @@ export const app = $state({
   clipeAberto: null,       // editor aberto por cima da tela
   excluir: null,           // confirmação aberta: { tipo: 'clipe' | 'projeto', id, nome }
   toasts: [],
-  entrega: null,           // estabilizados indo para a raiz do cartão: { nome, n, total, arquivo, pct }
-  atualizacao: null,       // {v, url} quando há versão nova publicada
+  sinais: [],              // pode tirar o cartão? [{ id, nome, tom: nao|livre|pode, fase, motivo, cids, copiados }]
+  entregas: [],            // estabilizados indo para a raiz do cartão: [{ id, nome, fase: depois|copiando|ejetando, n, total, arquivo, pct, falta }]
+  atualizacao: null,       // {v, fase: nova|baixando|esperando|instalando|erro, pct, motivo} quando há versão nova publicada
+  versaoDepois: null,      // a pessoa clicou Depois nesta versão: a faixa some e fica só o botão do menu
   gyro: { achou: true, loja: false },   // Gyroflow instalado; loja = o da App Store (só lê dentro da pasta dele)
   hsp: { suporta: false, instalado: false, permissao: false },   // HyperSmooth Pro (GoPro Player)
   flowfpv: false,          // motor FlowFPV (só Mac)
@@ -33,13 +35,14 @@ export async function carregar() {
   const f = await get('foto')
   Object.assign(app, {
     versao: f.versao, teste: !!f.teste, plataforma: f.plataforma, prefs: f.prefs, padrao: f.padrao, motores: f.motores || {}, predef: f.predef || [], ativo: f.ativo,
-    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, atualizacao: f.atualizacao, hsp: f.hsp || app.hsp, flowfpv: !!f.flowfpv, luts: f.luts || [], gyro: f.gyro || app.gyro,
+    projetos: f.projetos, fila: f.fila, cartoes: f.cartoes, entregas: f.entregas || [], sinais: f.sinais || [], atualizacao: f.atualizacao, hsp: f.hsp || app.hsp, flowfpv: !!f.flowfpv, luts: f.luts || [], gyro: f.gyro || app.gyro,
     clipes: Object.fromEntries(f.clipes.map((c) => [c.id, c])),
   })
   try {
     const h = await get('historico', { n: 200 })
     app.historico = h.linhas.map(linhaParaItem).filter(Boolean)
   } catch { /* sem histórico ainda */ }
+  if (!app.pronto && f.veio_de) toast(`FlowFPV atualizado para a versão ${f.versao}.`, 'ok', null, 8)
   app.pronto = true
 }
 
@@ -80,7 +83,7 @@ export function iniciarEventos() {
       case 'predef': app.predef = d; break
       case 'prefs': app.prefs = d; break
       case 'fila': app.fila = d; break
-      case 'atualizacao': app.atualizacao = d; break
+      case 'atualizacao': app.atualizacao = d.v ? d : null; break
       case 'historico':
         if (d.nivel !== 'detalhe') {
           app.historico.push(d)
@@ -95,15 +98,13 @@ export function iniciarEventos() {
         else toast(`Não consegui ejetar o cartão ${d.nome}: ${d.motivo}.`, 'erro', denovo, 15)
         break
       }
-      case 'cartao_entregando': app.entrega = d; break
+      case 'entregas': app.entregas = d; break
+      case 'sinais': app.sinais = d; break
       case 'cartao_entregue':
-        app.entrega = null
         if (d.motivo) toast(`Cartão ${d.nome}: ${d.motivo}.`, 'erro', null, 15)
         else if (d.copiados && !d.ejeta) toast(`${copiados(d.copiados)} ${d.nome}.`, 'ok', { txt: 'Ejetar', fn: () => ejetar(d.id) }, 12)
         break
       case 'cartao_saiu':
-        app.entrega = null
-        // falls through
       case 'cartao_ignorado':
       case 'cartao_importando':
         app.cartoes = app.cartoes.filter((c) => c.id !== d.id)
@@ -176,6 +177,17 @@ export const clipeAtual = () => (app.fila.atual ? app.clipes[app.fila.atual] : n
 // na exportação rápida rodam dois ao mesmo tempo
 export const clipesAtuais = () =>
   (app.fila.atuais || (app.fila.atual ? [app.fila.atual] : [])).map((id) => app.clipes[id]).filter(Boolean)
+// cópia dos estabilizados para o cartão acontecendo agora (ou ejetando logo depois dela)
+export const entregando = () => app.entregas.filter((e) => e.fase !== 'depois')
+export const trabalhando = () => app.entregas.length > 0 || Object.values(app.clipes).some((c) => ATIVOS.includes(c.estado))
+export const faltaTempo = (s) => (s ? `falta ${tempo(s)}` : '')
+
+// versão nova: baixa, instala e reabre. Vale para a faixa do alto, o menu e os Ajustes
+export function atualizar() {
+  app.versaoDepois = null
+  return post('atualizacao/instalar').catch((e) => toast(e.message, 'erro'))
+}
+
 export const ATIVOS = ['copiando', 'na_fila', 'juntando', 'analisando', 'estabilizando', 'aplicando_cor']
 
 const MOTORES = { flowfpv: 'FlowFPV', hsp: 'HyperSmooth Pro' }

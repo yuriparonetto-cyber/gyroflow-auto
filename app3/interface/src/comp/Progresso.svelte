@@ -17,7 +17,9 @@
     background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .28), transparent);
     animation: brilho 1.8s infinite; transform: translateX(-100%);
   }
+  :global(html.leve) .cheio { transition: none; } :global(html.leve) .cheio::after { animation: none; }
   .vai { position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 99px; animation: vai 1.3s var(--suave) infinite; }
+  :global(html.leve) .vai { animation: none; left: 32%; }
   @keyframes vai { from { left: -35%; } to { left: 100%; } }
   @keyframes brilho { to { transform: translateX(100%); } }
 </style>

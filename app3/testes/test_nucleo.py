@@ -740,7 +740,7 @@ class TestWindows(unittest.TestCase):
         self.assertEqual(visor._voo_falhou, {})
 
     def test_video_leve_espera_a_estabilizacao(self):
-        # o ffmpeg do vídeo leve não pode disputar a máquina com o render: fica congelado enquanto a fila trabalha
+        # ler o original até o fim não pode disputar a máquina com o render: com a fila trabalhando, só o que a tela pede
         from nucleo.visor import Visor
         pasta = Path(tempfile.mkdtemp(dir=TMP))
         estado = Estado(pasta / "estado.json")
@@ -748,23 +748,400 @@ class TestWindows(unittest.TestCase):
         proj = estado.criar_projeto("Espera")
         bruto = video_teste(pasta / "GX010010.MP4", seg=1)
         c = estado.adicionar_clipe(proj["id"], "GoPro", [bruto], ler_info(bruto))
-        visor = Visor.__new__(Visor)          # só o que o _rodar_leve usa (sem ligar as filas de fundo)
-        visor.estado = estado
-        cmd = [sys.executable, "-c", "import time; time.sleep(0.6)"]
-        t = time.monotonic()
-        self.assertEqual(visor._rodar_leve(cmd), 0)             # fila parada: roda direto
-        self.assertLess(time.monotonic() - t, 5)
+
+        class LeitorFalso:
+            erro, uso, livre, seguiu, parou = "", 0.0, False, 0, 0
+
+            def completo(self):
+                return self.seguiu > 0
+
+            def seguir(self):
+                self.seguiu += 1
+
+            def parar(self):
+                self.parou += 1
+
+            def apertado(self):
+                return False
+
+            def juntar(self, alvo):
+                return True
+        visor = Visor.__new__(Visor)          # sem ligar as filas de fundo
+        le = LeitorFalso()
+        visor.estado, visor._leitores = estado, {"k": le}
         estado.mudar(c["id"], estado="estabilizando")
         fim = {}
-        th = threading.Thread(target=lambda: fim.update(rc=visor._rodar_leve(cmd), t=time.monotonic()))
-        t = time.monotonic()
+        th = threading.Thread(target=lambda: fim.update(r=visor._encher(le, c["id"], None)), daemon=True)
         th.start()
-        time.sleep(3)
-        self.assertNotIn("rc", fim, "com a fila trabalhando o vídeo leve tem que ficar congelado")
+        time.sleep(1)
+        self.assertEqual((le.seguiu, "r" in fim), (0, False), "com a fila trabalhando a leitura tem que esperar")
+        self.assertGreater(le.parou, 0)       # e quem não está na tela larga o cartão e a placa
         estado.mudar(c["id"], estado="pronto")
-        th.join(15)
-        self.assertEqual(fim.get("rc"), 0)
-        self.assertGreater(fim["t"] - t, 3)
+        th.join(5)
+        self.assertEqual((le.seguiu, fim.get("r")), (1, True))
+
+
+class TestePreviaNaHora(unittest.TestCase):
+    """O original lido a partir da agulha, o vídeo leve da câmera e o que a tela recebe enquanto isso."""
+    QUADROS = 126
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pasta = Path(tempfile.mkdtemp(prefix="gfa3_previa_", dir=TMP))
+        cls.video = cls.contado(cls.pasta / "GX010123.MP4")
+
+    @classmethod
+    def contado(cls, f, tam="320x240", n=None, base=40, data="2026-12-19T10:00:00Z"):
+        """Vídeo em que o brilho diz o número do quadro: N % 13 na metade esquerda, N // 13 na direita."""
+        n = n or cls.QUADROS
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=s={tam}:r=30:d={n / 30},format=yuv420p,"
+                        f"geq=lum='{base}+14*if(lt(X,W/2),mod(N,13),floor(N/13))':cb=128:cr=128", "-c:v", "libx264", "-crf", "4", "-g", "30", "-bf", "2",
+                        "-color_range", "tv", "-colorspace", "bt709", "-metadata", f"creation_time={data}",
+                        str(f)], check=True)
+        return f
+
+    @staticmethod
+    def quadros(f):
+        """O número de cada quadro (pelo brilho) e o tempo dele."""
+        import re
+        r = subprocess.run([FFMPEG, "-v", "info", "-copyts", "-i", str(f), "-fps_mode", "passthrough", "-vf",
+                            "showinfo,scale=8:8:flags=area,format=rgb24", "-f", "rawvideo", "-"], capture_output=True)
+        tempos = [float(x) for x in re.findall(rb"pts_time:\s*([\d.]+)", r.stderr)]
+        def marca(q, x):                # no meio de cada metade, longe da divisa e das bordas
+            return (r.stdout[q * 192 + (4 * 8 + x) * 3] * 219 / 255 + 16 - 40) / 14
+        return [(marca(q, 1), marca(q, 6)) for q in range(len(r.stdout) // 192)], tempos
+
+    def leitor(self, nome, **k):
+        from nucleo.leitor import Leitor
+        le = Leitor(self.pasta / nome, ["-i", str(self.video)], 30, self.QUADROS / 30, "c", **k)
+        self.addCleanup(le.encerrar)
+        return le
+
+    def confere(self, f, n0, quantos):
+        ns, ts = self.quadros(f)
+        self.assertEqual(len(ns), quantos)
+        for i, ((resto, inteiro), t) in enumerate(zip(ns, ts)):
+            self.assertAlmostEqual(resto, (n0 + i) % 13, delta=0.35)      # o quadro certo, com o brilho certo...
+            self.assertAlmostEqual(inteiro, (n0 + i) // 13, delta=0.35)
+            self.assertAlmostEqual(t, (n0 + i) / 30, delta=0.002)  # ...no lugar certo da linha do tempo
+
+    def test_taxa_exata(self):
+        from nucleo.leitor import taxa
+        self.assertEqual([taxa(x) for x in (23.976, 29.97, 59.94, 24, 30, 100, 119.88)],
+                         [(24000, 1001), (30000, 1001), (60000, 1001), (24000, 1000), (30000, 1000), (100000, 1000),
+                          (120000, 1001)])
+
+    def test_qualquer_ponto_sai_no_quadro_exato(self):
+        le = self.leitor("ponto")
+        info = le.abrir(7)
+        self.assertEqual((info["total"], info["g"]), (11, 12))
+        self.assertTrue(info["codec"].startswith("avc1."))
+        for i in (7, 2, 8):      # adiante, para trás, e de novo adiante
+            f = le.pedir(i)
+            self.assertIsNotNone(f, (i, le.erro))
+            junto = self.pasta / f"ponto{i}.mp4"
+            junto.write_bytes(le.cabeca.read_bytes() + f.read_bytes())
+            self.confere(junto, i * 12, 12)
+
+    @unittest.skipUnless(P.IS_MAC, "só no Mac")
+    def test_reduzindo_na_placa_sai_o_mesmo_quadro(self):
+        le = self.leitor("placa", pix="yuv420p")
+        self.assertIsNotNone(le.abrir(5))
+        self.assertFalse(le._sem_placa)
+        f = le.pedir(5)
+        junto = self.pasta / "placa5.mp4"
+        junto.write_bytes(le.cabeca.read_bytes() + f.read_bytes())
+        self.confere(junto, 60, 12)
+
+    def test_le_ate_o_fim_junta_e_aproveita_o_que_ja_leu(self):
+        le = self.leitor("fim")
+        self.assertIsNotNone(le.abrir(6))                # começa no meio: o começo também tem que entrar
+        le.livre = True
+        self.assertTrue(esperar(lambda: le.seguir() or le.completo() or le.erro, 30))
+        self.assertEqual(le.erro, "")
+        self.assertIsNone(le.pedir(le.total))            # depois do fim não tem nada
+        outro = self.leitor("fim")                       # o app fechou e abriu: não lê nada de novo
+        self.assertTrue(outro.completo())
+        self.assertIsNone(outro._proc)
+        alvo = self.pasta / "leve.mp4"
+        self.assertTrue(outro.juntar(alvo))
+        self.confere(alvo, 0, self.QUADROS)
+
+    def test_voo_dividido_em_partes_segue_na_emenda(self):
+        from nucleo.leitor import Leitor
+        lista = self.pasta / "partes.txt"
+        lista.write_text(f"file '{self.video}'\nfile '{self.video}'\n", encoding="utf-8")
+        le = Leitor(self.pasta / "partes", ["-f", "concat", "-safe", "0", "-i", str(lista)], 30, 2 * self.QUADROS / 30)
+        self.addCleanup(le.encerrar)
+        for i in (12, 10):                               # dentro da 2ª parte, e em cima da emenda (quadros 120 a 131)
+            f = le.pedir(i)
+            self.assertIsNotNone(f, (i, le.erro))
+            junto = self.pasta / f"partes{i}.mp4"
+            junto.write_bytes(le.cabeca.read_bytes() + f.read_bytes())
+            ns, ts = self.quadros(junto)
+            self.assertEqual([round(a) + 13 * round(b) for a, b in ns], [(i * 12 + x) % self.QUADROS for x in range(12)])
+            self.assertAlmostEqual(ts[0], i * 12 / 30, delta=0.002)
+
+    def test_a_agulha_nova_manda_e_fechar_solta_quem_espera(self):
+        le = self.leitor("nova")
+        le._ler_de = lambda *a, **k: None                # nada chega: só o comportamento da espera
+        fim = {}
+
+        def pede(i):
+            t = time.monotonic()
+            fim[i] = (le.pedir(i), time.monotonic() - t)
+        a = threading.Thread(target=pede, args=(3,))
+        a.start()
+        time.sleep(0.2)
+        b = threading.Thread(target=pede, args=(9,))
+        b.start()
+        a.join(3)
+        self.assertEqual(fim[3][0], None)
+        self.assertLess(fim[3][1], 2)
+        self.assertNotIn(9, fim)
+        le.encerrar()
+        b.join(3)
+        self.assertEqual(fim[9][0], None)
+
+    def test_agulha_com_pouca_folga_segura_o_resto(self):
+        le = self.leitor("folga")
+        le.num, le.total = 30000, 100
+        le.pedido, le.uso = 20, time.monotonic()
+        self.assertTrue(le.apertado())
+        le.tem = set(range(20, 29))                      # 3,6 s prontos
+        self.assertFalse(le.apertado())
+        le.tem = {20}
+        self.assertTrue(le.apertado())
+        le._aperto -= 9                                  # cartão lento demais: não prende o resto para sempre
+        self.assertFalse(le.apertado())
+        le.uso -= 5                                      # ninguém está vendo
+        self.assertFalse(le.apertado())
+
+    def visor(self, pasta, *videos):
+        from nucleo.visor import Visor
+        estado = Estado(pasta / "estado.json")
+        estado.prefs["pasta_destino"] = str(pasta / "saida")
+        proj = estado.criar_projeto("Previa")
+        v = Visor.__new__(Visor)
+        v.estado, v._lock, v._leitores, v._nao_deu, v._soltos = estado, threading.Lock(), {}, set(), set()
+        v._dados, v._travas_dados = {}, {}
+        cids = [estado.adicionar_clipe(proj["id"], "GoPro", [x], ler_info(x))["id"] for x in videos]
+        self.addCleanup(lambda: [le.encerrar() for le in v._leitores.values()])
+        return v, estado, cids
+
+    def cartao(self, nome, **leve):
+        d = self.pasta / nome
+        d.mkdir()
+        shutil.copy2(self.video, d / "GX010123.MP4")
+        self.contado(d / "tmp.mp4", "160x120", **leve)
+        (d / "tmp.mp4").rename(d / "GL010123.LRV")
+        return d / "GX010123.MP4"
+
+    def test_video_leve_da_camera_entra_e_segue_sem_o_original(self):
+        v, estado, (cid,) = self.visor(self.pasta / "v1", self.cartao("c1"))
+        (self.pasta / "c1" / "GX010123.MP4").unlink()    # apagaram o original; o leve continua no cartão
+        estado.mudar(cid, fonte_st=[self.video.stat().st_size, self.video.stat().st_mtime])
+        v._da_camera(cid)
+        f = estado.clipe(cid).get("proxy")
+        self.assertTrue(f and f.endswith(".camera.mp4"), f)
+        self.confere(f, 0, self.QUADROS)
+        self.assertEqual(v.fluxo(cid), {"proxy": f})     # com ele pronto a tela não lê o original
+
+    def test_video_leve_que_nao_bate_e_recusado(self):
+        for nome, leve in (("outra cor", dict(base=70)), ("falta um pedaço", dict(n=120)),
+                           ("outra gravação", dict(data="2026-12-18T10:00:00Z"))):
+            with self.subTest(nome):
+                v, estado, (cid,) = self.visor(self.pasta / f"v {nome}", self.cartao(nome, **leve))
+                v._da_camera(cid)
+                self.assertFalse(estado.clipe(cid).get("proxy"))
+
+    def test_a_tela_recebe_os_pedacos_ou_o_motivo(self):
+        v, estado, (cid,) = self.visor(self.pasta / "v2", self.video)
+        r = v.fluxo(cid, 2850)
+        self.assertEqual(v.trecho(r["k"], r["v"], 7, 7).name, "7.m4s")
+        self.assertEqual(v.trecho(r["k"], r["v"], -1, 0).name, "inicio.mp4")
+        self.assertEqual(v.trecho(r["k"], "outro", 7, 7), 410)
+        self.assertEqual(v.trecho("outro", r["v"], 7, 7), 410)
+        self.assertEqual(v.trecho(r["k"], r["v"], 99, 99), 204)
+        self.assertEqual(v.trecho(r["k"], r["v"], 1, 7), 202)
+
+    def test_abre_com_o_caminho_rapido_e_o_completo_vem_depois(self):
+        v, estado, (cid,) = self.visor(self.pasta / "v3", self.video)
+        estado.ajustar_clipe(cid, {"estab": {"motor": "flowfpv"}})
+        pedidos = []
+        v._montar_dados = lambda c, e, rapido=False: pedidos.append(rapido) or {"quadros": [int(rapido)]}
+        from nucleo import visor as VI
+        VI.PASTA.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(v.dados(cid, rapido=True), {"quadros": [1], "rapido": True})
+        self.assertEqual(v.dados(cid), {"quadros": [0]})
+        self.assertEqual(v.dados(cid, rapido=True), {"quadros": [0]})    # o completo, já guardado
+        self.assertEqual(pedidos, [True, False])
+
+    def test_caminho_rapido_nunca_mostra_borda(self):
+        import numpy as np
+        from nucleo import motor as MO
+        rng = np.random.default_rng(5)
+        n = 1500
+        ang = np.cumsum(rng.normal(0, 0.006, (n, 3)), 0) + rng.normal(0, 0.01, (n, 3))
+        org = MO.v2q(ang)
+        geo = MO.Geo(TesteMotorFlowFPV.lente(), (1920, 1440), (1920, 1440))
+        s, fov = MO.estabilizar(org, geo, 60, {}, rapido=True)
+        self.assertEqual((len(s), len(fov)), (n, n))
+        self.assertTrue(geo.dentro(MO.matrizes(org, s), fov * 0.999).all())
+
+    def test_excluir_leva_a_leitura_junto(self):
+        from nucleo import excluir, visor as VI
+        v, estado, (cid,) = self.visor(self.pasta / "v4", self.video)
+        VI.PASTA.mkdir(parents=True, exist_ok=True)
+        k = VI._chave(estado.clipe(cid))
+        mini = VI.PASTA / f"{k}.jpg"
+        (VI.PASTA / f"{k}.leitor").mkdir(exist_ok=True)
+        for f in (mini, VI.PASTA / f"{k}.mp4", VI.PASTA / f"{k}.camera.mp4", VI.PASTA / f"{k}.leitor" / "0.m4s"):
+            f.write_text("x")
+        estado.mudar(cid, miniatura=str(mini), proxy=str(VI.PASTA / f"{k}.mp4"))
+        excluir.clipes(estado, Fila(estado, renderizar=RenderFalso()), [cid])
+        self.assertEqual([x.name for x in VI.PASTA.glob(f"{k}*")], [])
+
+
+class TesteGiroGuardado(unittest.TestCase):
+    """O giro da câmera fica no computador: mudar o motor ou os ajustes não depende mais do cartão, e o vídeo pronto
+    toca pela mesma leitura leve."""
+    def setUp(self):
+        from nucleo import visor as V
+        self.V = V
+        self.base = Path(tempfile.mkdtemp(prefix="gfa3_giro_", dir=TMP))
+        self.cartao = self.base / "CARTAO" / "DCIM" / "100GOPRO"
+        self.cartao.mkdir(parents=True)
+        self.original = self.mp4(self.cartao / "GX010001.MP4")
+        self._pasta, V.PASTA = V.PASTA, self.base / "proxies"
+        self.estado = Estado(self.base / "estado.json")
+        pr = self.estado.criar_projeto("P", self.base / "saida")
+        self.cid = self.estado.adicionar_clipe(pr["id"], "GoPro", [self.original], {"duracao": 4, "fps": 30, "largura": 320, "altura": 240})["id"]
+        self.estado.mudar(self.cid, brutos=[str(self.original)], estado="pronto")
+        self.v = v = object.__new__(V.Visor)
+        v.estado, v._lock, v._soltos, v._nao_deu, v._leitores = self.estado, threading.Lock(), set(), set(), {}
+        v._travas_dados, v._dados, v._abrindo, v._aberto = {}, {}, 0, None
+        V.PASTA.mkdir()
+        self.addCleanup(setattr, V, "PASTA", self._pasta)
+
+    @staticmethod
+    def mp4(f, giro=b"gpmd", grande=False):
+        """MP4 mínimo com vídeo (3 pedaços de 3 MB) e telemetria (3 pedaços de 10 bytes) intercalados."""
+        import struct
+        cx = lambda t, b: struct.pack(">I4s", len(b) + 8, t) + b
+        video, tele = [bytes([65 + i]) * (3 << 20) for i in range(3)], [b"GIRO-%05d" % i for i in range(3)]
+        dados, ev, et, p = b"", [], [], 16 + 8
+        for a, b in zip(video, tele):
+            ev.append(p); et.append(p + len(a)); dados += a + b; p += len(a) + len(b)
+        def trak(tipo, cod, ends, tam):
+            co = cx(b"co64", struct.pack(">II3Q", 0, 3, *ends)) if grande else cx(b"stco", struct.pack(">II3I", 0, 3, *ends))
+            stbl = cx(b"stsd", struct.pack(">II", 0, 1) + struct.pack(">I4s", 16, cod) + b"\0" * 8) \
+                + cx(b"stsc", struct.pack(">IIIII", 0, 1, 1, 1, 1)) + cx(b"stsz", struct.pack(">II I", 0, tam, 3)) + co
+            return cx(b"trak", cx(b"mdia", cx(b"hdlr", struct.pack(">II4s", 0, 0, tipo) + b"\0" * 12) + cx(b"minf", cx(b"stbl", stbl))))
+        f.write_bytes(cx(b"ftyp", b"mp42\0\0\0\0") + cx(b"mdat", dados)
+                      + cx(b"moov", trak(b"vide", b"hvc1", ev, 3 << 20) + trak(b"meta", giro, et, 10)))
+        return f
+
+    def le_giro(self, f):
+        """A telemetria, seguindo os endereços do próprio arquivo (como o Gyroflow faz)."""
+        from nucleo import casca as CA
+        b = Path(f).read_bytes()
+        i = next(a for t, a, z in CA._caixas(b, 0, len(b)) if t == b"moov")
+        fim = next(z for t, a, z in CA._caixas(b, 0, len(b)) if t == b"moov")
+        trak = [(a, z) for t, a, z in CA._caixas(b, i, fim) if t == b"trak"][1]
+        _, _, peds = CA._pedacos(b, CA._acha(b, *trak, b"mdia", b"minf", b"stbl"))
+        return [b[e:e + n] for e, n in peds]
+
+    def test_copia_sem_imagens_tem_o_mesmo_giro(self):
+        from nucleo import casca as CA
+        for grande in (False, True):
+            o = self.mp4(self.base / f"o{grande}.mp4", grande=grande)
+            c = CA.fazer(o, self.base / f"c{grande}.mp4")
+            self.assertEqual(self.le_giro(c), [b"GIRO-00000", b"GIRO-00001", b"GIRO-00002"])
+            self.assertEqual(self.le_giro(c), self.le_giro(o))
+            self.assertLess(c.stat().st_size, CA.VIDEO_MAX + 2000)     # 9 MB de imagem viram no máximo 4
+        self.assertEqual(list(self.base.glob("*.part")), [])
+
+    def test_video_sem_giro_ou_estragado_fica_no_original(self):
+        from nucleo import casca as CA
+        self.assertIsNone(CA.fazer(self.mp4(self.base / "s.mp4", giro=b"tmcd"), self.base / "x.mp4"))
+        (self.base / "lixo.mp4").write_bytes(b"nada disso e um mp4" * 50)
+        self.assertIsNone(CA.fazer(self.base / "lixo.mp4", self.base / "x.mp4"))
+        self.assertFalse((self.base / "x.mp4").exists())
+
+    def test_trocar_de_motor_sem_o_cartao(self):
+        c = self.estado.clipe(self.cid)
+        self.assertTrue(self.v.falta_giro(c))
+        self.v._lembrar_fonte(c)
+        self.v.guardar_giros(str(self.base / "CARTAO"))        # o que a ejeção faz antes de soltar o cartão
+        c = self.estado.clipe(self.cid)
+        self.assertEqual(len(c["giro"]), 1)
+        self.assertFalse(self.v.falta_giro(c))
+        shutil.rmtree(self.base / "CARTAO")                    # tiraram o cartão
+        lidos = []
+        self.v._exe = lambda: "gyroflow"
+        self.v._quadros = lambda exe, f, estab, info, area, rapido=False: (lidos.append((estab["motor"], Path(f))), ([[0, 1, 0, 0, 0, 1]], {"fx": 1}))[1]
+        for motor in ("gyroflow", "hsp", "flowfpv"):
+            self.estado.ajustar_clipe(self.cid, {"estab": {"motor": motor}})
+            self.assertEqual(len(self.v.dados(self.cid)["quadros"]), 1)
+        self.assertEqual([m for m, _ in lidos], ["gyroflow", "hsp", "flowfpv"])
+        self.assertEqual({str(f) for _, f in lidos}, set(c["giro"]))
+
+    def test_contas_de_fundo_deixam_a_tela_tocar(self):
+        """Trocar de motor com a prévia tocando: o Gyroflow usa poucos núcleos e a lente não é pedida de novo."""
+        from nucleo import gyro as G
+        self.addCleanup(setattr, G, "tela_tocando_ate", G.tela_tocando_ate)
+        self.v._mexendo_ate = 0
+        G.tela_tocando_ate = 0
+        self.assertEqual(G._com_calma(), {})                 # parado: todos os núcleos
+        self.v.mexendo(original=False)
+        self.assertEqual(G._com_calma()["env"]["RAYON_NUM_THREADS"], str(G.NUCLEOS_TOCANDO))
+        self.assertEqual(self.v._mexendo_ate, 0)             # tocando o vídeo leve: nada precisa pausar
+        self.v.mexendo()
+        self.assertGreater(self.v._mexendo_ate, time.monotonic())
+        pedidos, antes = [], self.V.Visor._lente
+        self.addCleanup(setattr, self.V.Visor, "_lente", antes)
+        self.V.Visor._lente = lambda *a: (pedidos.append(a), {"fx": 1})[1] if len(pedidos) else pedidos.append(a)
+        for esperado in (None, {"fx": 1}, {"fx": 1}):        # o que falhou é pedido de novo; o que veio fica
+            self.assertEqual(self.V.lente_do_arquivo("gyroflow", self.original, {}), esperado)
+        self.assertEqual(len(pedidos), 2)
+
+    def test_sem_cartao_e_sem_giro_pede_o_cartao(self):
+        self.v._lembrar_fonte(self.estado.clipe(self.cid))
+        shutil.rmtree(self.base / "CARTAO")
+        self.assertFalse(self.v.falta_giro(self.estado.clipe(self.cid)))   # não dá para guardar agora: não insiste
+        self.v._exe = lambda: "gyroflow"
+        with self.assertRaises(self.V.FonteAusente):
+            self.v.dados(self.cid)
+
+    def test_giro_de_outra_divisao_nao_vale(self):
+        self.v._guardar_giro(self.estado.clipe(self.cid))
+        self.estado.mudar(self.cid, brutos=[str(self.original), str(self.original)])
+        self.assertTrue(self.v.falta_giro(self.estado.clipe(self.cid)))
+
+    def test_video_pronto_toca_pela_leitura_leve(self):
+        pronto = TestePreviaNaHora.contado(self.base / "saida" / "GX010001_stabilized.mp4")
+        self.estado.mudar(self.cid, saida=str(pronto), saidas=[str(pronto)])
+        r = self.v.fluxo(self.cid, 2500, pronto=True)
+        le = self.v._leitores[r["k"]]
+        self.addCleanup(le.encerrar)
+        self.assertEqual((r["total"], le.fontes, le.largura), (11, [pronto], self.V.LARGURA_PRONTO))
+        self.assertIsInstance(self.v.trecho(r["k"], r["v"], 6, 6), Path)
+        self.assertEqual(self.v.fluxo(self.cid, 0, pronto=True)["k"], r["k"])      # de novo: a mesma leitura
+        pronto.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.v.fluxo(self.cid, 0, pronto=True)
+
+    def test_excluir_o_video_apaga_o_giro_guardado(self):
+        from nucleo import excluir as EX
+        antes, EX.DADOS = EX.DADOS, self.base
+        self.addCleanup(setattr, EX, "DADOS", antes)
+        giro = self.v._guardar_giro(self.estado.clipe(self.cid))[0]
+        self.assertTrue(giro.exists())
+        c = self.estado.remover_clipe(self.cid)
+        EX._limpar(self.estado, [c], {}, False)
+        self.assertFalse(giro.exists())
+        self.assertTrue(self.original.exists())
 
 
 class TestTravou(unittest.TestCase):
@@ -1370,7 +1747,16 @@ class TesteEjetarSozinho(unittest.TestCase):
 
     def tearDown(self):
         self.saiu = True
+        TesteEjetarSozinho._aposentar(self)
         P.mounted_volumes, P.ejetar, P.e_cartao, P.notify = self._antes
+
+    def _aposentar(self):
+        """O vigia deste teste não pode reconhecer (e ejetar) o cartão do próximo: os vídeos de teste são iguais."""
+        car = getattr(self, "car", None)
+        if car:
+            car._novo = lambda vol: None
+            for t in list(car._timers.values()):
+                t.cancel()
 
     def _ejeta(self, vol):
         self.ejetados.append((str(vol), sorted(c["estado"] for c in self.estado.foto()["clipes"])))
@@ -1380,6 +1766,7 @@ class TesteEjetarSozinho(unittest.TestCase):
 
     def liga(self, render=None, **prefs):
         self.estado.ajustar_prefs(prefs)
+        TesteEjetarSozinho._aposentar(self)
         self.fila = Fila(self.estado, renderizar=render or RenderFalso(0.6))
         self.car = self.Cartoes(self.estado, self.fila)
         self.assertTrue(esperar(lambda: self.vid in self.car.vistos))
@@ -1461,18 +1848,28 @@ class TesteEjetarSozinho(unittest.TestCase):
         finally:
             P._midia_removivel = antes
 
-    def test_video_leve_larga_o_cartao(self):
+    def test_previa_larga_o_cartao(self):
+        from nucleo.leitor import Leitor
         from nucleo.visor import Visor
         self.liga(guardar_brutos=False, ejetar_auto=False)
         self.car.importar(self.vid)
         self.assertTrue(esperar(lambda: [c["estado"] for c in self.estado.foto()["clipes"]] == ["pronto"] * 2))
         v = object.__new__(Visor)
-        v.estado, v._soltos, v._fila, v._lock, v._acorda = self.estado, set(), [], threading.Lock(), threading.Event()
+        v.estado, v._soltos, v._nao_deu, v._lock, v._acorda = self.estado, set(), set(), threading.Lock(), threading.Event()
+        v._fila, v._fila_camera, v._leitores = [], [], {}
         cid = self.estado.foto()["clipes"][0]["id"]
+        le = v._leitores["k"] = Leitor(Path(self.vid).parent / "k.leitor", ["-i", "x"], 30, 60, cid,
+                                       fontes=[Path(self.vid) / "DCIM/100GOPRO/GX010001.MP4"])
+        outro = v._leitores["p1"] = Leitor(Path(self.vid).parent / "p1.leitor", ["-i", "x"], 30, 60, cid,
+                                           fontes=[self.base / "saida/GX010001_stabilized.mp4"])
+        proc = le._proc = subprocess.Popen(["sleep", "20"])     # a leitura do original para a tela
         t0 = time.time()
-        threading.Timer(0.7, v.soltar, args=(self.vid,)).start()
-        self.assertNotEqual(v._rodar_leve(["sleep", "20"], cid), 0)
+        threading.Timer(0.5, v.soltar, args=(self.vid,)).start()
+        v._rodar_atras(["sleep", "20"], cid)                    # e o arquivo leve da câmera sendo trazido
         self.assertLess(time.time() - t0, 5)
+        self.assertTrue(esperar(lambda: proc.poll() is not None and list(v._leitores) == ["p1"], 3))
+        self.assertFalse(outro.fechado)    # o vídeo pronto está no computador: continua tocando
+        self.assertIsNone(le.pedir(0))
         v.prender(self.vid)                # o cartão voltou: os que ficaram sem vídeo leve entram de novo
         self.assertEqual(len(v._fila), 2)
 
@@ -1511,13 +1908,35 @@ class TesteEntregarNoCartao(unittest.TestCase):
         self.assertTrue(esperar(lambda: [a for a in self.avisos if "2 vídeo(s) copiado(s) para o cartão" in a and "pode tirar" in a]))
         self.assertFalse([a for a in self.avisos if "Já pode tirar" in a])
 
-    def test_copiando_os_brutos_espera_estabilizar(self):
-        self.liga(RenderFalso(1.5), guardar_brutos=True, entregar_no_cartao=True)
+    def test_copiando_para_o_projeto_o_cartao_sai_logo_e_nao_recebe_nada(self):
+        self.liga(RenderFalso(5), guardar_brutos=True, entregar_no_cartao=True)
         self.car.importar(self.vid)
         self.assertTrue(esperar(lambda: self.ejetados))
-        self.assertEqual(self.ejetados[0][1], ["pronto", "pronto"])
-        self.assertEqual(self.na_hora, self.DOIS)
-        self.assertTrue([a for a in self.avisos if "Deixe o cartão conectado: no fim eu copio" in a])
+        self.assertNotIn("pronto", self.ejetados[0][1])               # não esperou estabilizar
+        self.assertTrue(esperar(lambda: self.vid not in self.car.vistos))
+        self.assertTrue(esperar(self.prontos))
+        self.assertFalse([c for c in self.estado.foto()["clipes"] if c.get("entregar")])
+        self.assertFalse([a for a in self.avisos if "Deixe o cartão conectado" in a])
+        self.estado.ajustar_prefs({"guardar_brutos": False})          # volta ao leitor, já em outro modo: também não recebe
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.vid in self.car.vistos))
+        time.sleep(3)
+        self.assertEqual(self.raiz(), [])
+
+    def test_copiando_sem_ejetar_tambem_nao_leva(self):
+        self.liga(guardar_brutos=True, entregar_no_cartao=True, ejetar_auto=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(self.prontos) and self.acabou())
+        time.sleep(2.5)
+        self.assertEqual((self.raiz(), self.ejetados), ([], []))
+
+    def test_trocar_o_modo_no_meio_nao_muda_o_que_ja_entrou(self):
+        self.liga(RenderFalso(2), guardar_brutos=False, entregar_no_cartao=True)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.fila.atual))
+        self.estado.ajustar_prefs({"guardar_brutos": True})           # os de agora continuam sendo lidos do cartão
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual((self.ejetados[0][1], self.na_hora), (["pronto", "pronto"], self.DOIS))
 
     def test_sem_ejetar_so_copia(self):
         self.liga(guardar_brutos=False, entregar_no_cartao=True, ejetar_auto=False)
@@ -1570,10 +1989,18 @@ class TesteEntregarNoCartao(unittest.TestCase):
         self.assertEqual((self.raiz(), self.ejetados), ([], []))
 
     def test_cartao_que_saiu_antes_recebe_quando_volta(self):
-        self.liga(RenderFalso(4), guardar_brutos=True, entregar_no_cartao=True)
+        from nucleo import cartao as CT
+        antes = CT.entregar
+        self.addCleanup(setattr, CT, "entregar", antes)
+
+        def tiram_na_hora(*a, **k):                                   # tirou para continuar gravando
+            CT.entregar = antes
+            self.saiu = True
+            self.assertTrue(esperar(lambda: self.vid not in self.car.vistos))
+            return antes(*a, **k)
+        CT.entregar = tiram_na_hora
+        self.liga(guardar_brutos=False, entregar_no_cartao=True)
         self.car.importar(self.vid)
-        self.assertTrue(esperar(lambda: self.car._a_ejetar.get(self.vid, {}).get("marcado")))
-        self.saiu = True                                              # tirou para continuar gravando
         self.assertTrue(esperar(lambda: [a for a in self.avisos if "O cartão saiu antes" in a]))
         self.assertTrue(esperar(self.prontos))
         self.assertEqual(self.raiz(), [])
@@ -1595,9 +2022,9 @@ class TesteEntregarNoCartao(unittest.TestCase):
 
     def test_disco_com_os_projetos_nao_recebe_nada(self):
         self.estado.ajustar_prefs({"pasta_destino": str(self.cartao / "PROJETOS")})
-        self.liga(guardar_brutos=True, entregar_no_cartao=True)
+        self.liga(guardar_brutos=False, entregar_no_cartao=True)
         self.car.importar(self.vid)
-        self.assertTrue(self.acabou() and esperar(self.prontos))
+        self.assertTrue(esperar(self.prontos) and self.acabou())
         self.assertEqual((self.raiz(), self.ejetados), ([], []))
 
     def test_cartao_com_estabilizados_na_raiz_continua_cartao(self):
@@ -1614,6 +2041,431 @@ class TesteEntregarNoCartao(unittest.TestCase):
             P._midia_removivel = antes
 
 
+class TesteBarraDaEntrega(unittest.TestCase):
+    """A barra de baixo, refeita só com os eventos que a interface recebe: aparece quando o cartão começa e só some
+    depois de copiar os estabilizados (e ejetar). Antes sumia quando o último vídeo ficava pronto."""
+    setUp, tearDown, liga = TesteEjetarSozinho.setUp, TesteEjetarSozinho.tearDown, TesteEjetarSozinho.liga
+    _ejeta = TesteEjetarSozinho._ejeta
+
+    def assistir(self):
+        from nucleo.base import eventos
+        self.q = eventos.ouvir()
+        self.addCleanup(eventos.parar, self.q)
+
+    def passos(self):
+        """[(barra na tela?, fase da cópia)] depois de cada evento, sem repetir."""
+        clipes, fila, entregas, out = {}, {"ordem": [], "atuais": []}, [], []
+        while not self.q.empty():
+            m = self.q.get()
+            if m["tipo"] == "clipe":
+                clipes[m["dados"]["id"]] = m["dados"]["estado"]
+            elif m["tipo"] == "fila":
+                fila = m["dados"]
+            elif m["tipo"] == "entregas":
+                entregas = m["dados"] or []
+            else:
+                continue
+            barra = bool(fila["ordem"] or fila["atuais"] or entregas or "copiando" in clipes.values())
+            passo = (barra, entregas[0]["fase"] if entregas else None)
+            if not out or out[-1] != passo:
+                out.append(passo)
+        return out
+
+    def test_fica_ate_o_fim_da_copia(self):
+        self.liga(guardar_brutos=False, entregar_no_cartao=True)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertTrue(self.car.ocupado())
+        self.assertTrue(esperar(lambda: self.ejetados) and esperar(lambda: not self.car._a_ejetar))
+        self.assertTrue(esperar(lambda: not self.car.entregas()))
+        self.assertEqual(self.passos(), [(True, "depois"), (True, "copiando"), (True, "ejetando"), (False, None)])
+        self.assertFalse(self.car.ocupado())
+
+    def test_desligado_ou_copiando_para_o_projeto_nao_mostra_entrega(self):
+        for prefs in ({"guardar_brutos": False, "entregar_no_cartao": False}, {"guardar_brutos": True, "entregar_no_cartao": True}):
+            with self.subTest(prefs):
+                self.estado.vistos.clear()
+                self.saiu, self.ejetados = False, []
+                self.liga(**prefs)
+                self.assistir()
+                self.car.importar(self.vid)
+                self.assertTrue(esperar(lambda: self.ejetados))
+                self.assertEqual({f for _, f in self.passos()}, {None})
+
+    def test_andamento_soma_todos_os_videos(self):
+        self.liga(guardar_brutos=False, entregar_no_cartao=True)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        e = [x for x in iter(lambda: self.q.get() if not self.q.empty() else None, None) if x["tipo"] == "entregas"]
+        copia = [d for m in e for d in (m["dados"] or []) if d["fase"] == "copiando"]
+        pcts = [d["pct"] for d in copia]
+        self.assertEqual(pcts, sorted(pcts))
+        self.assertEqual((pcts[0], pcts[-1], copia[-1]["n"], copia[-1]["total"]), (0, 100, 2, 2))
+
+
+class TesteSinalDoCartao(unittest.TestCase):
+    """A borda da tela Início: vermelha enquanto não pode tirar o cartão, verde só depois de ejetado de verdade."""
+    setUp, tearDown, liga = TesteEjetarSozinho.setUp, TesteEjetarSozinho.tearDown, TesteEjetarSozinho.liga
+
+    def _ejeta(self, vol):
+        self.na_hora = [s["tom"] for s in self.car.sinais()]         # o sistema ainda não respondeu: não pode estar verde
+        return TesteEjetarSozinho._ejeta(self, vol)
+
+    def assistir(self):
+        """Só o que ESTE vigia diz (os dos testes anteriores ainda estão vivos e veem o mesmo cartão)."""
+        from nucleo.base import eventos
+        self.q = eventos.ouvir()
+        self.addCleanup(eventos.parar, self.q)
+        self.ditos, ler = [], self.car.sinais
+
+        def anota():
+            r = ler()
+            self.ditos.append(r)
+            return r
+        self.car.sinais = anota
+
+    def passos(self):
+        out = []
+        for d in self.ditos:
+            p = [(s["tom"], s["fase"]) for s in d]
+            if p and (not out or out[-1] != p[0]):
+                out.append(p[0])
+        emitidos = []
+        while not self.q.empty():
+            m = self.q.get()
+            if m["tipo"] == "sinais":
+                emitidos += [(s["tom"], s["fase"]) for s in m["dados"]]
+        self.assertLessEqual(set(out), set(emitidos))                # a tela recebeu todos
+        return out
+
+    def sinal(self):
+        s = self.car.sinais()
+        return (s[0]["tom"], s[0]["fase"]) if s else None
+
+    def _ja_estabilizado(self, **prefs):
+        """O cartão é feito, sai, e volta já todo estabilizado."""
+        import nucleo.cartao as K
+        self.addCleanup(setattr, K, "ESPERA_EJETAR", K.ESPERA_EJETAR)
+        K.ESPERA_EJETAR = 3
+        self.liga(guardar_brutos=False, **prefs)
+        self.car._ligou = 0                                          # o app já estava aberto
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.vid not in self.car.vistos and self.ejetados))
+        self.ejetados.clear()
+
+    def test_cartao_ja_estabilizado_vai_direto_para_o_fim(self):
+        self._ja_estabilizado(entregar_no_cartao=True)
+        self.assistir()
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.sinal() == ("nao", "completo")))
+        s = self.car.sinais()[0]
+        self.assertEqual((s["feitos"], s["no_cartao"], s["cids"], self.ejetados), (2, 2, [], []))
+        self.assertTrue(self.car.ocupado())
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        self.assertEqual(self.car.sinais()[0]["feitos"], 2)           # a tela mostra tudo pronto depois de ejetar
+        self.assertEqual(self.passos(), [("pode", "fora"), ("nao", "completo"), ("nao", "ejetando"), ("pode", "fora")])
+        self.assertEqual(len(self.ejetados), 1)
+        self.assertTrue(esperar(lambda: self.vid not in self.car.vistos))
+
+    def test_cartao_ja_estabilizado_pode_ficar_conectado(self):
+        self._ja_estabilizado()
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.sinal() == ("nao", "completo")))
+        self.car.segurar(self.vid)
+        self.assertEqual(self.sinal(), ("livre", "completo"))
+        self.assertEqual(self.car.sinais()[0]["no_cartao"], 0)
+        time.sleep(4)
+        self.assertEqual((self.ejetados, self.sinal()), ([], ("livre", "completo")))
+        self.car.ejetar(self.vid)                                    # o botão continua valendo
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+
+    def test_cartao_ja_estabilizado_sem_ejetar_sozinho(self):
+        self._ja_estabilizado()
+        self.estado.ajustar_prefs({"ejetar_auto": False})
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.sinal() == ("livre", "completo")))
+        time.sleep(4)
+        self.assertEqual(self.ejetados, [])
+
+    def test_cartao_ja_plugado_ao_abrir_o_app_nao_sai_sozinho(self):
+        self._ja_estabilizado()
+        self.saiu = False
+        self.liga()                                                  # o app abre de novo, com o cartão no leitor
+        self.assertTrue(esperar(lambda: self.sinal() == ("livre", "completo")))
+        time.sleep(4)
+        self.assertEqual((self.ejetados, self.sinal()), ([], ("livre", "completo")))
+
+    def test_refazer_na_contagem_nao_ejeta_antes(self):
+        self._ja_estabilizado()
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.sinal() == ("nao", "completo")))
+        self.car.refazer(self.vid)
+        self.assertTrue(esperar(lambda: self.ejetados))
+        self.assertEqual(self.ejetados, [(self.vid, ["pronto", "pronto"])])
+
+    def test_cartao_com_video_faltando_nao_conta_como_pronto(self):
+        self._ja_estabilizado()
+        video_teste(self.cartao / "DCIM" / "100GOPRO" / "GX010003.MP4")
+        self.saiu = False
+        self.assertTrue(esperar(lambda: self.sinal() == ("livre", "parado")))
+        time.sleep(4)
+        self.assertEqual((self.ejetados, "feitos" in self.car.sinais()[0]), ([], False))
+
+    def test_copiando_fica_verde_antes_de_estabilizar_tudo(self):
+        self.liga(RenderFalso(5), guardar_brutos=True)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertEqual(self.sinal(), ("nao", "entrando"))
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        self.assertEqual(self.na_hora, ["nao"])
+        self.assertNotIn("pronto", [c["estado"] for c in self.estado.foto()["clipes"]])
+        self.assertEqual(len(self.car.sinais()[0]["cids"]), 2)        # a tela segue contando os vídeos dele
+        self.assertTrue(esperar(lambda: self.vid not in self.car.vistos))
+        self.assertEqual(self.sinal(), ("pode", "fora"))              # o verde fica até entrar outro cartão
+        self.assertEqual(self.passos(), [("nao", "entrando"), ("nao", "ejetando"), ("pode", "fora")])
+
+    def test_direto_so_fica_verde_com_tudo_pronto(self):
+        self.liga(guardar_brutos=False)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        self.assertEqual(self.ejetados, [(self.vid, ["pronto", "pronto"])])
+        self.assertEqual(self.na_hora, ["nao"])
+        self.assertEqual([p for p in self.passos() if p[1] != "entrando"],
+                         [("nao", "estabilizando"), ("nao", "ejetando"), ("pode", "fora")])
+
+    def test_com_copia_para_o_cartao(self):
+        self.liga(RenderFalso(1.5), guardar_brutos=False, entregar_no_cartao=True)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        self.assertEqual(self.car.sinais()[0]["copiados"], 2)
+        # entre o último ficar pronto e o vigia começar a copiar há um instante que a tela nem recebe
+        self.ditos = [d for d in self.ditos if d and d[0]["fase"] != "esperando"]
+        self.assertEqual([p for p in self.passos() if p[1] != "entrando"],
+                         [("nao", "estabilizando"), ("nao", "levando"), ("nao", "ejetando"), ("pode", "fora")])
+
+    def test_copiando_para_o_projeto_com_a_copia_para_o_cartao_ligada(self):
+        self.liga(RenderFalso(5), guardar_brutos=True, entregar_no_cartao=True)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        self.assertEqual(self.car.sinais()[0]["copiados"], 0)
+        self.assertEqual(self.passos(), [("nao", "entrando"), ("nao", "ejetando"), ("pode", "fora")])
+
+    def test_sem_ejetar_sozinho_pede_para_ejetar(self):
+        self.liga(guardar_brutos=False, ejetar_auto=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("livre", "acabou")))     # conectado: verde ainda não
+        self.car.ejetar(self.vid)
+        self.assertEqual(self.sinal(), ("nao", "ejetando"))
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        self.assertEqual(len(self.car.sinais()[0]["cids"]), 2)
+
+    def test_video_com_erro_continua_vermelho_ate_refazer(self):
+        falso, quebra = RenderFalso(), [True]
+
+        def render(exe, src, *a, **k):
+            if quebra and "0002" in str(src):
+                raise RuntimeError("falhou")
+            return falso(exe, src, *a, **k)
+        self.liga(render, guardar_brutos=False)
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("nao", "faltou")))
+        quebra.clear()
+        ruim = next(c for c in self.estado.foto()["clipes"] if c["estado"] == "erro")
+        self.fila.enfileirar(ruim["id"])
+        self.assertTrue(esperar(lambda: self.sinal() == ("livre", "acabou")))
+        self.assertEqual(self.ejetados, [])
+
+    def test_em_uso_por_outro_programa(self):
+        from nucleo import cartao as CT
+        antes, CT.TENTATIVAS_EJETAR = CT.TENTATIVAS_EJETAR, 1
+        try:
+            self.respostas = [(False, "em uso por Fotos")]
+            self.liga(guardar_brutos=True)
+            self.car.importar(self.vid)
+            self.assertTrue(esperar(lambda: self.sinal() == ("nao", "preso")))
+            self.assertEqual(self.car.sinais()[0]["motivo"], "em uso por Fotos")
+            self.car.ejetar(self.vid)
+            self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora")))
+        finally:
+            CT.TENTATIVAS_EJETAR = antes
+
+    def test_contagem_cancelada_e_cartao_que_volta(self):
+        self.liga(auto_iniciar=True, segundos_auto=30)
+        self.assertEqual(self.sinal(), ("nao", "contagem"))
+        self.car.segurar(self.vid)
+        self.assertEqual(self.sinal(), ("livre", "parado"))
+        self.car.ejetar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora") and self.vid not in self.car.vistos))
+        self.estado.ajustar_prefs({"auto_iniciar": False})
+        self.saiu = False                                             # voltou: o verde sai na hora
+        self.assertTrue(esperar(lambda: self.vid in self.car.vistos))
+        self.assertEqual(self.sinal(), ("livre", "parado"))
+        self.car.ejetar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("pode", "fora") and self.vid not in self.car.vistos))
+        self.car.dispensar(self.vid)                                  # "Já tirei"
+        self.assertIsNone(self.sinal())
+
+    def test_arrancado_no_meio_nao_fica_verde(self):
+        self.liga(RenderFalso(3), guardar_brutos=False)
+        self.assistir()
+        self.car.importar(self.vid)
+        self.assertTrue(esperar(lambda: self.sinal() == ("nao", "estabilizando")))
+        self.saiu = True
+        self.assertTrue(esperar(lambda: self.sinal() is None))
+        self.assertNotIn(("pode", "fora"), self.passos())
+
+
+class TesteAtualizar(unittest.TestCase):
+    """Atualizar por dentro do app: só instala o que é nosso, continua o download que caiu e não interrompe vídeo."""
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from nucleo import atualizar as U
+        from apoio_assinatura import chave, manifesto
+        self.U = U
+        if not hasattr(TesteAtualizar, "CHAVE"):
+            TesteAtualizar.CHAVE = chave()
+        self.arq = os.urandom(3_000_000)
+        self.nome = f"FlowFPV-9.0.0-{U._marca()}.{'exe' if P.IS_WIN else 'dmg'}"
+        self.man = manifesto("9.0.0", {self.nome: self.arq}, *self.CHAVE)
+        self.quedas, self.pedidos, dono = 0, [], self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                base = f"http://127.0.0.1:{self.server.server_address[1]}"
+                corpo, ini = {"/r": json.dumps({"tag_name": "v9.0.0", "assets": [
+                    {"name": n, "browser_download_url": f"{base}/{n}"} for n in (dono.nome, "FlowFPV-9.0.0-atualizacao.json")]}).encode(),
+                    "/FlowFPV-9.0.0-atualizacao.json": dono.man}.get(self.path, dono.arq), 0
+                faixa = self.headers.get("Range")
+                if faixa:
+                    ini = int(faixa[6:-1])
+                dono.pedidos.append((self.path, ini))
+                self.send_response(206 if faixa else 200)
+                self.send_header("Content-Length", str(len(corpo) - ini))
+                self.end_headers()
+                fim = len(corpo)
+                if corpo is dono.arq and dono.quedas:      # a internet cai no meio
+                    dono.quedas -= 1
+                    fim = ini + (len(corpo) - ini) // 2
+                self.wfile.write(corpo[ini:fim])
+                self.close_connection = True
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.antes = {k: getattr(U, k) for k in ("CHAVE_N", "_origem", "preparar_mac", "trocar_mac", "reabrir_mac",
+                                                 "_meu_app", "PRIMEIRA", "baixar")}
+        self.feito = []
+        U.CHAVE_N, U.PRIMEIRA = self.CHAVE[0], 0
+        U._origem = lambda: f"http://127.0.0.1:{self.http.server_address[1]}/r"
+        app = TMP / "Aplicativos" / "FlowFPV.app"
+        app.mkdir(parents=True, exist_ok=True)
+        U._meu_app = lambda: app
+        U.preparar_mac = lambda dmg, v, app: self.feito.append(("preparou", dmg.read_bytes() == self.arq, v)) or dmg
+        U.trocar_mac = lambda novo, app: self.feito.append("trocou")
+        U.reabrir_mac = lambda app: self.feito.append("reabre")
+        U.baixar = lambda *a, **k: self.antes["baixar"](*a, **{**k, "pausa": 0.1})
+
+    def tearDown(self):
+        for k, x in self.antes.items():
+            setattr(self.U, k, x)
+        self.http.shutdown()
+        self.http.server_close()
+        shutil.rmtree(self.U.PASTA, ignore_errors=True)
+
+    def ligar(self, atual="3.6.7", ocupado=lambda: False):
+        a = self.U.Atualizacao(atual, ocupado)
+        a.sair = lambda: self.feito.append("saiu")
+        self.assertTrue(esperar(lambda: a._ultima and not a._trava.locked()))
+        return a
+
+    def test_acha_logo_e_instala(self):
+        a = self.ligar()
+        self.assertTrue(esperar(lambda: a.fase == "nova", 3))
+        self.assertEqual(a.foto(), {"v": "9.0.0", "fase": "nova", "pct": None, "motivo": None})
+        a.instalar()
+        self.assertTrue(esperar(lambda: "saiu" in self.feito))
+        self.assertEqual(self.feito, [("preparou", True, "9.0.0"), "trocou", "reabre", "saiu"])
+        novo = self.U.Atualizacao("9.0.0")                        # a versão nova ligando
+        self.assertEqual(novo.veio_de, "3.6.7")
+        self.assertTrue(esperar(lambda: not self.U.PASTA.exists()))
+        self.assertIsNone(self.U.Atualizacao("9.0.0").veio_de)     # avisa uma vez só
+
+    def test_mesma_versao_nao_avisa(self):
+        a = self.ligar("9.0.0")
+        self.assertTrue(a.procurar())
+        self.assertIsNone(a.foto())
+        self.assertEqual(a.perguntar(), {"v": None})
+
+    def test_internet_que_cai_continua_de_onde_parou(self):
+        self.quedas = 2
+        a = self.ligar()
+        self.assertTrue(esperar(lambda: a.fase == "nova", 3))
+        a.instalar()
+        self.assertTrue(esperar(lambda: "saiu" in self.feito))
+        self.assertEqual([i for c, i in self.pedidos if c == f"/{self.nome}"], [0, 1_500_000, 2_250_000])
+
+    def test_so_instala_o_que_e_nosso(self):
+        from apoio_assinatura import chave, manifesto
+        bom, arq = self.man, self.arq
+        casos = {
+            "outra chave": (manifesto("9.0.0", {self.nome: arq}, *chave()), arq, "não confere"),
+            "outra versão": (manifesto("8.0.0", {self.nome: arq}, *self.CHAVE), arq, "outra versão"),
+            "manifesto mexido": (bom.replace(b"9.0.0", b"9.0.1"), arq, "não confere"),
+            "arquivo trocado": (bom, b"x" + arq[1:], "com defeito"),
+            "sem manifesto legível": (b"<html>", arq, "não pôde ser lida"),
+        }
+        for caso, (man, dados, motivo) in casos.items():
+            with self.subTest(caso):
+                self.man, self.arq, self.feito = man, dados, []
+                shutil.rmtree(self.U.PASTA, ignore_errors=True)
+                a = self.ligar()
+                self.assertTrue(esperar(lambda: a.fase == "nova", 3))
+                a.instalar()
+                self.assertTrue(esperar(lambda: a.fase == "erro"), a.foto())
+                self.assertIn(motivo, a.motivo)
+                self.assertEqual(self.feito, [])
+
+    def test_espera_os_videos_e_da_para_desistir(self):
+        ocupado = [True]
+        a = self.ligar(ocupado=lambda: ocupado[0])
+        self.assertTrue(esperar(lambda: a.fase == "nova", 3))
+        a.instalar()
+        self.assertTrue(esperar(lambda: a.fase == "esperando"))
+        time.sleep(1.2)
+        self.assertNotIn("trocou", self.feito)
+        a.cancelar()
+        self.assertTrue(esperar(lambda: a.fase == "nova"))
+        a.instalar()                                              # de novo: já está baixado, não baixa outra vez
+        self.assertTrue(esperar(lambda: a.fase == "esperando"))
+        ocupado[0] = False
+        self.assertTrue(esperar(lambda: "saiu" in self.feito))
+        self.assertEqual(len([c for c, _ in self.pedidos if c == f"/{self.nome}"]), 1)
+
+    def test_troca_que_falha_devolve_o_app_antigo(self):
+        app, palco = TMP / "t1" / "FlowFPV.app", TMP / "t1" / ".FlowFPV-atualizacao"
+        app.mkdir(parents=True)
+        palco.mkdir()
+        (app / "eu").write_text("antigo")
+        with self.assertRaises(OSError):
+            self.antes["trocar_mac"](palco / "novo.app", app)      # o novo não existe
+        self.assertEqual((app / "eu").read_text(), "antigo")
+
+    def test_teste_e_codigo_solto_nao_procuram(self):
+        from nucleo import atualizar as U
+        antes, U.TESTE = U.TESTE, True
+        try:
+            self.assertIsNone(self.antes["_origem"]())
+            U.TESTE = False
+            self.assertEqual(self.antes["_origem"](), U.API)
+        finally:
+            U.TESTE = antes
+
+
 class TesteContagem(unittest.TestCase):
     def test_contagem_manda_a_hora_e_comeca_sozinho(self):
         from nucleo.cartao import Cartoes
@@ -1626,6 +2478,8 @@ class TesteContagem(unittest.TestCase):
         self.assertEqual(car.estado.prefs["segundos_auto"], 10)
         car.pendentes, car._timers, car._lock, chamou = {}, {}, threading.Lock(), []
         car.importar = chamou.append
+        car._a_ejetar, car._levas, car._liberados, car._cameras, car.vistos = {}, {}, {}, {}, set()
+        car._entregas, car._sinais, car._lock_sinais = [], [], threading.Lock()
         antes, P.notify = P.notify, lambda *a, **k: None
         try:
             for modo, ligou, espera in (("manual", 0, None), ("automatico", 0, 0.3), ("automatico", time.time(), 4.3)):

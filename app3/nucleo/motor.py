@@ -322,10 +322,10 @@ def _resolver(x, lo, hi, w2, w3, it=600, w1=None):
     return _resolver_lote([x], [lo], [hi], w2, w3, it, w1)[0]
 
 
-def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240, w1=None):
+def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240, w1=None, it=600):
     n = len(x)
     if n <= trecho + sobra:
-        return _resolver(x, lo, hi, w2, w3, w1=w1)
+        return _resolver(x, lo, hi, w2, w3, it, w1=w1)
     passo = trecho
     cortes = []
     a = 0
@@ -336,7 +336,7 @@ def _por_trechos(x, lo, hi, w2, w3, trecho=900, sobra=240, w1=None):
         cortes.append((i0, i1))
         a += passo
     ps = _resolver_lote([x[i0:i1] for i0, i1 in cortes], [lo[i0:i1] for i0, i1 in cortes],
-                        [hi[i0:i1] for i0, i1 in cortes], w2, w3, w1=w1)
+                        [hi[i0:i1] for i0, i1 in cortes], w2, w3, it, w1=w1)
     out = np.zeros_like(x)
     peso = np.zeros((n, 1))
     for (i0, i1), p in zip(cortes, ps):
@@ -397,12 +397,12 @@ def _resolver_inteiro(x, lo, hi, w1s, w2s, w3s, it=1000, alfa=1.7):
     return np.stack(res, 1)
 
 
-def _caminho(x, lo, hi, w1, w2, w3):
+def _caminho(x, lo, hi, w1, w2, w3, it=None):
     if _LAPACK is not None:
-        p = _resolver_inteiro(x, lo, hi, w1, w2, w3)
+        p = _resolver_inteiro(x, lo, hi, w1, w2, w3, it or 1000)
         if p is not None:
             return p
-    return _por_trechos(x, lo, hi, w2, w3, w1=w1)
+    return _por_trechos(x, lo, hi, w2, w3, w1=w1, it=it or 600)
 
 
 def _abrir(mascara, raio):
@@ -454,6 +454,7 @@ def ajustes(estab):
     return a
 
 
+PASSOS_RAPIDO = 120
 # Versão do cálculo do caminho: muda quando o resultado muda (a prévia guardada é refeita).
 VERSAO = 2
 # Pesos do filtro do caminho: velocidade, aceleração e solavanco (multiplicam (T·fps)^2, ^4 e ^6). O termo de
@@ -469,8 +470,10 @@ def _pesos(T, fps, c):
             [(t * fps) ** 6 * c[2] for t in T])
 
 
-def estabilizar(org, geo: Geo, fps, estab):
-    """org: orientação de cada quadro (N×4). Devolve (stab N×4, fov N) — fov = 1/zoom."""
+def estabilizar(org, geo: Geo, fps, estab, rapido=False):
+    """org: orientação de cada quadro (N×4). Devolve (stab N×4, fov N) — fov = 1/zoom.
+    `rapido`: só para a prévia abrir logo; o mesmo caminho com menos passos (o completo entra em seguida)."""
+    it = PASSOS_RAPIDO if rapido else None
     a = ajustes(estab)
     suav = 0.4 + 1.6 * a["suavidade"] / 100
     rampa_s = 0.5 + 7.5 * (100 - a["velocidade_zoom"]) / 100    # 60 -> 3,5 s: o zoom quase não respira
@@ -514,16 +517,16 @@ def estabilizar(org, geo: Geo, fps, estab):
     W = _pesos(T, fps, FILTRO)
     k = np.full(n, 0.8)
     raio = max(1, int(0.5 * fps))
-    for _ in range(10):
+    for _ in range(2 if rapido else 10):
         F = np.stack([np.interp(z1, zs, tab[:, e]) for e in range(3)], 1) * k[:, None]
-        p = _caminho(rel, rel - F, rel + F, *W)
+        p = _caminho(rel, rel - F, rel + F, *W, it)
         s = qmul(org, v2q(p - rel))
         # 2ª passada, no referencial do caminho já achado: somar ângulos com desvio grande deixava passar um
         # pouco do giro bruto (a tremida vazava); aqui o que falta corrigir é pequeno e a soma é exata
         u = q2v(qmul(conj(s[:-1]), s[1:]))
         U = np.vstack([np.zeros((1, 3)), np.cumsum(u, 0)])
         rel2 = U - (p - rel)
-        p2 = _caminho(rel2, rel2 - F, rel2 + F, *W)
+        p2 = _caminho(rel2, rel2 - F, rel2 + F, *W, it)
         s = qmul(s, v2q(p2 - U))
         if nivel > 0:
             s = _nivelar(s, nivel)

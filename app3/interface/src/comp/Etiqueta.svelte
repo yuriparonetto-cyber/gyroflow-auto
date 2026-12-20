@@ -14,6 +14,7 @@
   }
   i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
   i.vivo { animation: pulsa 1.4s ease-in-out infinite; box-shadow: 0 0 0 0 var(--c); }
+  :global(html.leve) i.vivo { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 28%, transparent); }
   @keyframes pulsa {
     0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 60%, transparent); }
     70% { box-shadow: 0 0 0 6px transparent; }

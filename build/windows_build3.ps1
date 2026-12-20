@@ -131,4 +131,15 @@ $inst = Join-Path $env:LOCALAPPDATA 'Programs\FlowFPV'
 if (-not (Test-Path (Join-Path $inst 'GyroflowAuto.pyw'))) { throw 'instalou no lugar errado' }
 if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'FlowFPV.lnk'))) { throw 'sem atalho no Menu Iniciar' }
 Write-Host "instalado em $inst"
+
+Write-Host "teste: atualizar por dentro do app"
+& $py (Join-Path $PSScriptRoot 'windows_prova_atualizar.py') $exe.FullName $inst $Prova
+$deu = $LASTEXITCODE
+Start-Sleep 6
+$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+[System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$bmp.Save((Join-Path $Prova 'atualizado.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+if ($deu -ne 0) { Get-Content (Join-Path $env:LOCALAPPDATA 'GyroflowAuto\v3\historico.log') -Tail 30 -ErrorAction SilentlyContinue; throw 'a atualização por dentro do app falhou' }
+if (-not (Get-Process | Where-Object { $_.MainWindowTitle -eq 'FlowFPV' })) { throw 'a janela não voltou depois de atualizar' }
+Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*GyroflowAuto.pyw*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-ChildItem (Join-Path $Root 'dist')

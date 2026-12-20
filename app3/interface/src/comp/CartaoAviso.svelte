@@ -4,7 +4,8 @@
   import { post } from '../lib/api.js'
   import Botao from './Botao.svelte'
   import Icone from './Icone.svelte'
-  let { cartao, dentro = false } = $props()
+  // noPainel: o painel grande do cartão já traz o botão principal (começar ou ejetar)
+  let { cartao, dentro = false, noPainel = false } = $props()
   const manual = $derived(app.prefs.modo === 'manual')
   const auto = $derived(!!cartao.comeca && cartao.novos > 0)
   const total = $derived(cartao.segundos || 10)
@@ -29,6 +30,30 @@
   $effect(() => { app.tela; atualizar() })
   const data = (q) => (q ? new Date(q * 1000).toLocaleDateString('pt-BR') : '')
 </script>
+{#snippet registro()}
+  {#if lista.length}
+    <div class="reg">
+      {#if feitos && !(noPainel && cartao.completo)}<span style:color="var(--ok)">{feitos} já estabilizado{feitos > 1 ? 's' : ''}</span>{/if}
+      {#if faltam}<span style:color="var(--aviso)">{faltam} ainda não estabilizado{faltam > 1 ? 's' : ''}</span>{/if}
+      <button class="ver" onclick={() => { aberta = !aberta; if (aberta) atualizar() }}>{aberta ? 'Fechar lista' : 'Ver lista'}</button>
+    </div>
+  {/if}
+{/snippet}
+{#snippet linhas()}
+  <div class="lista">
+    {#each lista as a, i (i)}
+      <div class="arq"><b>{a.nome}</b><span style:color={SIT[a.situacao][1]}>{SIT[a.situacao][0]}</span>
+        <span class="dim">{[a.projeto, data(a.quando)].filter(Boolean).join(' · ')}</span></div>
+    {/each}
+  </div>
+{/snippet}
+{#if noPainel}
+  {#if aberta}{@render linhas()}{/if}
+  {@render registro()}
+  {#if cartao.novos}<Botao tipo="fantasma" icone="ejetar" onclick={() => ejetar(cartao.id)}>Ejetar</Botao>
+  {:else}<Botao tipo="fantasma" icone="refazer" onclick={() => post('cartoes/refazer', { id: cartao.id })}
+    titulo="Estabiliza de novo os vídeos deste cartão com os ajustes atuais">Refazer mesmo assim</Botao>{/if}
+{:else}
 <div class="cartao" class:vazio={!cartao.novos} class:dentro>
   <div class="ic"><Icone nome="cartao" tam={26} /></div>
   <div class="info">
@@ -41,18 +66,12 @@
     {:else}
       <div class="muted">Nenhum vídeo novo entre os {cartao.total} deste cartão.</div>
     {/if}
-    {#if lista.length}
-      <div class="reg">
-        {#if feitos}<span style:color="var(--ok)">{feitos} já estabilizado{feitos > 1 ? 's' : ''}</span>{/if}
-        {#if faltam}<span style:color="var(--aviso)">{faltam} ainda não estabilizado{faltam > 1 ? 's' : ''}</span>{/if}
-        <button class="ver" onclick={() => { aberta = !aberta; if (aberta) atualizar() }}>{aberta ? 'Fechar lista' : 'Ver lista'}</button>
-      </div>
-    {/if}
+    {@render registro()}
   </div>
   {#if cartao.novos}
     <div class="acoes">
       <Botao tipo="sutil" onclick={() => post('cartoes/ignorar', { id: cartao.id })}>Agora não</Botao>
-      <Botao tipo="primario" tam={dentro ? 'm' : 'm'} icone={manual ? 'mais' : 'play'} onclick={() => post('cartoes/importar', { id: cartao.id })}>
+      <Botao tipo="primario" icone={manual ? 'mais' : 'play'} onclick={() => post('cartoes/importar', { id: cartao.id })}>
         {manual ? 'Trazer para o projeto' : auto ? `Começar (${Math.ceil(resta)})` : 'Começar'}
       </Botao>
     </div>
@@ -65,15 +84,9 @@
         titulo="Estabiliza de novo os vídeos deste cartão com os ajustes atuais">Refazer mesmo assim</Botao>
     </div>
   {/if}
-  {#if aberta}
-    <div class="lista">
-      {#each lista as a, i (i)}
-        <div class="arq"><b>{a.nome}</b><span style:color={SIT[a.situacao][1]}>{SIT[a.situacao][0]}</span>
-          <span class="dim">{[a.projeto, data(a.quando)].filter(Boolean).join(' · ')}</span></div>
-      {/each}
-    </div>
-  {/if}
+  {#if aberta}{@render linhas()}{/if}
 </div>
+{/if}
 <style>
   .cartao { position: relative; overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 16px 18px;
     border-radius: var(--r4); background: linear-gradient(120deg, rgba(139, 92, 246, .16), rgba(34, 211, 238, .08) 60%, var(--surf));
@@ -84,7 +97,7 @@
   .ic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; color: #fff; background: var(--grad); flex: none; }
   .vazio .ic { background: var(--surf3); color: var(--muted); }
   .info { flex: 1; min-width: 220px; }
-  .reg { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; font-size: 12.5px; font-weight: 600; }
+  .reg { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 6px 0 0; font-size: 12.5px; font-weight: 600; }
   .ver { background: none; border: none; padding: 0; color: var(--muted); font-weight: 650; text-decoration: underline; }
   .lista { flex-basis: 100%; max-height: 240px; overflow: auto; border-top: 1px solid var(--linha); padding-top: 8px; }
   .arq { display: grid; grid-template-columns: 1fr 1.3fr 1.5fr; gap: 12px; padding: 5px 2px; font-size: 12.5px; }

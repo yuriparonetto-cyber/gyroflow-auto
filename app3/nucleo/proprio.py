@@ -26,25 +26,32 @@ def disponivel():
 
 
 def lente(exe, src, p):
-    from .visor import Visor
-    return Visor._lente(None, exe, src, p)
+    from .visor import lente_do_arquivo
+    return lente_do_arquivo(exe, src, p)
 
 
 _BASES = {}
+_BASES_VEZ = {}      # uma leitura por arquivo: a prévia e a preparação pedem o mesmo ao mesmo tempo
 _BASES_TRAVA = __import__("threading").Lock()
 
 
 def _base(exe, src, p):
     """Giro de cada quadro e perfil da lente, pedidos ao Gyroflow em paralelo. Não dependem dos ajustes do motor:
     ficam guardados pelo arquivo, e mexer num controle só refaz o caminho (~1-2 s num voo inteiro)."""
-    import numpy as np
-    from concurrent.futures import ThreadPoolExecutor
-    from . import motor as MO
     st = Path(src).stat()
     k = (str(src), st.st_size, st.st_mtime)
     with _BASES_TRAVA:
         if k in _BASES:
             return _BASES[k]
+        vez = _BASES_VEZ.setdefault(k, __import__("threading").Lock())
+    with vez:
+        return _BASES.get(k) or _ler_base(exe, src, p, k)
+
+
+def _ler_base(exe, src, p, k):
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    from . import motor as MO
     with ThreadPoolExecutor(2) as ex:
         fq = ex.submit(G.giro, exe, src, p, estabilizado=False)
         fl = ex.submit(lente, exe, src, p)
@@ -63,7 +70,7 @@ def _base(exe, src, p):
     return t, org, le
 
 
-def caminho(exe, src, estab, info, p, trecho=None):
+def caminho(exe, src, estab, info, p, trecho=None, rapido=False):
     """Orientação de cada quadro (do Gyroflow) -> caminho estabilizado e zoom (nosso). Devolve um dicionário."""
     import numpy as np
     from . import motor as MO
@@ -77,7 +84,7 @@ def caminho(exe, src, estab, info, p, trecho=None):
         i0 = int(np.searchsorted(t, trecho[0] - MARGEM_S * 1000))
         i1 = int(np.searchsorted(t, trecho[1] + MARGEM_S * 1000))
     geo = MO.Geo(le, saida, fonte, lente_pct=estab.get("correcao_lente", 100))
-    s, fov = MO.estabilizar(org[i0:i1], geo, fps, estab)
+    s, fov = MO.estabilizar(org[i0:i1], geo, fps, estab, **({"rapido": True} if rapido else {}))
     return {"t": t[i0:i1], "org": org[i0:i1], "stab": s, "fov": fov, "lente": le, "saida": saida, "fonte": fonte,
             "fps": fps}
 

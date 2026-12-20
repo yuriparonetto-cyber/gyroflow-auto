@@ -1,12 +1,12 @@
 <script>
-  // Modo automático: contagem grande, em qualquer tela, antes de começar a estabilizar o cartão
+  // Modo automático: contagem grande antes de começar a estabilizar o cartão (na tela Início quem conta é o painel)
   import { app } from '../lib/estado.svelte.js'
   import { post } from '../lib/api.js'
   import { fade } from 'svelte/transition'
   import { janela } from '../lib/efeitos.js'
   import Botao from './Botao.svelte'
   let agora = $state(Date.now())
-  const c = $derived(app.cartoes.find((x) => x.comeca && x.novos))
+  const c = $derived(app.tela === 'inicio' ? null : app.cartoes.find((x) => x.comeca && x.novos))
   $effect(() => {
     if (!c) return
     agora = Date.now()

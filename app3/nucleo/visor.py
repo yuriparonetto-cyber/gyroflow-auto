@@ -8,20 +8,23 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
+from . import casca as CA
 from . import cor as COR
 from . import gyro as G
 from . import look as LK
 from . import plataforma as P
 from . import previa as PV
 from .base import CACHE, DADOS, eventos, log
+from .leitor import Leitor
 from .midia import FFMPEG, ler_info, no_volume, tamanho_saida
 
 PASTA = DADOS / "proxies"
-LARGURA_PROXY = 960
 TIRA_N = 60       # quadros da tira de passar o mouse na miniatura
 TIRA_L = 240      # largura de cada um (px)
+LARGURA_PRONTO = 1280   # o vídeo já estabilizado aparece inteiro, sem zoom: um pouco mais nítido que o leve
 VOO_DE_NOVO_S = 60     # decolagem/pouso falhou: só tenta de novo depois disso (ou se trocarem o Gyroflow nos ajustes)
 RENDERIZANDO = {"juntando", "analisando", "estabilizando", "aplicando_cor"}   # a fila está usando a máquina
 SEM_GYROFLOW = "o Gyroflow não foi encontrado — instale ou escolha em Ajustes do app"
@@ -29,6 +32,20 @@ SEM_GYROFLOW = "o Gyroflow não foi encontrado — instale ou escolha em Ajustes
 
 class FonteAusente(RuntimeError):
     """O vídeo original não está acessível (cartão ou HD desconectado): mensagem que a pessoa entende."""
+
+
+_LENTES, _LENTES_VEZ = {}, {}
+
+
+def lente_do_arquivo(exe, src, p):
+    """A lente é a do vídeo, não a dos ajustes: perguntada ao Gyroflow uma vez só. Trocar de motor ou mexer num
+    controle faz uma leitura em vez de duas."""
+    st = Path(src).stat()
+    k = (str(exe), str(src), st.st_size, st.st_mtime)
+    with _LENTES_VEZ.setdefault(k, threading.Lock()):
+        if not _LENTES.get(k):
+            _LENTES[k] = Visor._lente(None, exe, src, p)
+        return _LENTES[k] and dict(_LENTES[k])
 
 
 def _durs(c):
@@ -102,10 +119,71 @@ def _chave(c, extra=""):
     return hashlib.md5(f"{f}|{tam}|{mt}|{extra}".encode()).hexdigest()[:14]
 
 
+def _tem(caminho):
+    return bool(caminho) and Path(caminho).exists()
+
+
+def _giro_guardado(c):
+    """O giro de todas as partes deste clipe já está no computador?"""
+    giro = c.get("giro") or []
+    return bool(giro) and len(giro) == len(c.get("brutos") or c.get("partes") or []) and all(map(_tem, giro))
+
+
+def _irmao_da_camera(f):
+    """O vídeo leve que a câmera grava junto do original: GX010123.MP4 -> GL010123.LRV (GoPro), …LRF (DJI)."""
+    f = Path(f)
+    nomes = ["GL" + f.stem[2:] + ".LRV"] if f.stem[:2].upper() in ("GX", "GH") else []
+    nomes += [f.stem + ".LRV", f.stem + ".LRF"]
+    for n in nomes:
+        for x in (n, n.lower()):
+            try:
+                if (f.parent / x).is_file():
+                    return f.parent / x
+            except OSError:
+                pass
+    return None
+
+
+def _mesma_gravacao(leve, info, dur, inicio):
+    """O arquivo leve tem os mesmos quadros do original? A prévia corrige quadro a quadro: tem que bater tudo."""
+    fps = info.get("fps") or 0
+    if not (fps and dur and info.get("altura") and leve.get("altura")):
+        return False
+    if inicio and leve.get("inicio") and abs(leve["inicio"] - inicio) > 2:
+        return False      # outro vídeo com o mesmo nome (cartão formatado, outra câmera)
+    forma, forma_leve = info["largura"] / info["altura"], leve["largura"] / leve["altura"]
+    return (abs(leve["fps"] - fps) < 0.02 and abs(leve["duracao"] - dur) <= 1.5 / fps
+            and abs(forma_leve / forma - 1) < 0.015)
+
+
+def _amostra(f, seg):
+    """Um quadro bem pequeno (bytes) para comparar dois arquivos."""
+    r = subprocess.run([FFMPEG, "-v", "error", "-ss", f"{seg:.3f}", "-i", str(f), "-frames:v", "1", "-vf",
+                        "scale=32:32:flags=area,format=yuvj444p", "-f", "rawvideo", "-"], capture_output=True,
+                       timeout=30, **P.escondido())
+    return r.stdout
+
+
+def _mesma_imagem(a, b, seg):
+    """Mesmo enquadramento e mesma cor (há câmera que grava o leve já com cor pronta, e o original em Log)."""
+    qa, qb = _amostra(a, seg), _amostra(b, seg)
+    return bool(qa) and len(qa) == len(qb) and sum(abs(x - y) for x, y in zip(qa, qb)) / len(qa) < 8
+
+
 class Visor:
+    _passa, _no_rapido, _mexendo_ate, _soltos, _abrindo = None, False, 0.0, (), 0
+
     def __init__(self, estado):
         self.estado = estado
-        self._fila = []
+        self._fila_camera = []      # 1º: trazer o vídeo leve que a câmera já gravou (~1 s cada), de todos
+        self._fila = []             # 2º: giro, decolagem/pouso, miniatura e tira (segundos)
+        self._fila_leve = []        # 3º, em separado: o vídeo leve mais nítido, feito do original (minutos)
+        self._aberto = None         # o clipe que está na tela passa na frente
+        self._passa = None          # ele não tem nenhum vídeo leve: quem estiver sendo feito cede a vez
+        self._no_rapido = False
+        self._leitores = {}         # chave -> Leitor: o original lido a partir da agulha (vira o vídeo leve no fim)
+        self._abrindo = 0           # a tela está abrindo um vídeo agora: o resto para de ler o cartão até abrir
+        self._nao_deu = set()       # (o quê, chave) que falhou: não insiste até o cartão voltar
         self._lock = threading.Lock()
         self._acorda = threading.Event()
         self._sessoes = {}          # reprodução pelo Gyroflow: token -> {...}
@@ -120,31 +198,124 @@ class Visor:
         PASTA.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._preparar_laco, daemon=True, name="proxies").start()
         threading.Thread(target=self._vigiar_sessoes, daemon=True, name="sessoes").start()
-        for c in estado.foto()["clipes"]:   # clipes antigos sem miniatura/proxy/tira
-            if any(not c.get(x) or not Path(c[x]).exists() for x in ("proxy", "tira")):
+        threading.Thread(target=self._leve_laco, daemon=True, name="leves").start()
+        clipes = estado.foto()["clipes"]
+        usados = {c.get("proxy") for c in clipes}
+        for f in PASTA.glob("*.camera.mp4"):   # já trocados pelo mais nítido
+            if str(f) not in usados:
+                f.unlink(missing_ok=True)
+        for d in PASTA.glob("*.leitor"):       # leituras que já viraram vídeo leve, ou largadas há muito tempo
+            if (PASTA / f"{d.stem}.mp4").exists() or time.time() - d.stat().st_mtime > 7 * 86400:
+                shutil.rmtree(d, ignore_errors=True)
+        for c in clipes:   # clipes antigos sem miniatura/proxy/tira
+            if self.falta(c):
                 self.preparar(c["id"])
 
     # ------------------------------------------------------------ proxy + miniatura (em segundo plano)
+    @staticmethod
+    def falta(c):
+        """Ainda falta alguma coisa da prévia deste clipe (ou só tem o vídeo leve da câmera)?"""
+        return not _tem(c.get("proxy")) or not _tem(c.get("tira")) or c["proxy"].endswith(".camera.mp4") \
+            or Visor.falta_giro(c)
+
+    @staticmethod
+    def falta_giro(c):
+        """O giro deste clipe ainda não está guardado no computador, e dá para guardar agora? ([] = vídeo sem giro)"""
+        fontes = c.get("brutos") or c.get("partes") or []
+        return c.get("giro") != [] and not _giro_guardado(c) and c.get("estado") != "copiando" \
+            and bool(fontes) and all(map(_tem, fontes))
+
     def preparar(self, cid, primeiro=False):
         with self._lock:
-            if cid in self._fila:
-                self._fila.remove(cid)
-            self._fila.insert(0, cid) if primeiro else self._fila.append(cid)
+            if primeiro:
+                self._aberto = cid
+            for fila in (self._fila_camera, self._fila):
+                if cid in fila:
+                    fila.remove(cid)
+                fila.insert(0, cid) if primeiro else fila.append(cid)
         self._acorda.set()
+
+    def da_camera(self, cid):
+        """Só o vídeo leve da câmera: durante a cópia do cartão a prévia já abre."""
+        with self._lock:
+            if cid not in self._fila_camera:
+                self._fila_camera.append(cid)
+        self._acorda.set()
+
+    def _pedir_leve(self, cid):
+        with self._lock:
+            if cid in self._fila_leve:
+                self._fila_leve.remove(cid)
+            if cid == self._aberto:
+                self._fila_leve.insert(0, cid)
+                if not _tem((self.estado.clipe(cid) or {}).get("proxy")):
+                    self._passa = cid
+            else:
+                self._fila_leve.append(cid)
 
     # ------------------------------------------------------------ cartão saindo
     def soltar(self, vol):
         """O cartão vai ser ejetado: para o vídeo leve que estiver lendo dele (os arquivos abertos seguram o cartão)."""
         self._soltos.add(str(vol))
+        for k, le in list(self._leitores.items()):
+            if any(Path(vol) in f.parents for f in le.fontes):
+                le.encerrar()
+                self._leitores.pop(k, None)
 
     def prender(self, vol):
-        """O cartão voltou (ou não saiu): o que ficou sem vídeo leve volta para a fila."""
-        if str(vol) not in self._soltos:
-            return
+        """O cartão apareceu (ou não saiu): o que ficou sem vídeo leve volta para a fila."""
         self._soltos.discard(str(vol))
+        self._nao_deu.clear()
         for c in self.estado.foto()["clipes"]:
-            if not c.get("proxy") and c.get("estado") != "copiando" and no_volume(c, vol):
+            if c.get("estado") != "copiando" and no_volume(c, vol) and self.falta(c):
                 self.preparar(c["id"])
+
+    def guardar_giros(self, vol, limite=60):
+        """Antes de ejetar: o giro de todo vídeo deste cartão fica no computador (menos de 1 s por vídeo, e quase
+        sempre já está). Sem ele, mudar o motor ou os ajustes depois exigia o cartão de volta."""
+        fim = time.monotonic() + limite
+        for c in self.estado.foto()["clipes"]:
+            if no_volume(c, vol) and self.falta_giro(c) and time.monotonic() < fim:
+                try:
+                    self._guardar_giro(c)
+                except OSError:
+                    pass                            # tiraram o cartão no meio
+
+    def _guardar_giro(self, c):
+        """Cópia do original sem as imagens, uma por parte (ver casca.py). Devolve os arquivos; [] se não serve."""
+        k = _chave(c)
+        with self._lock:
+            trava = self._travas_dados.setdefault(f"{k}.giro", threading.Lock())
+        with trava:
+            fontes = [Path(x) for x in c.get("brutos") or c.get("partes") or []]
+            alvos = [PASTA / f"{k}.giro{i}.mp4" for i in range(len(fontes))]
+            for f, a in zip(fontes, alvos):
+                if not a.exists() and not CA.fazer(f, a):
+                    alvos = []
+                    break
+            giro = [str(a) for a in alvos]
+            if (self.estado.clipe(c["id"]) or {}).get("giro") != giro:
+                self.estado.mudar(c["id"], giro=giro)
+            return alvos
+
+    def _para_o_giro(self, c):
+        """De onde o Gyroflow lê o giro: da cópia guardada no computador; sem ela, do original."""
+        if _giro_guardado(c):
+            return [Path(g) for g in c["giro"]]
+        fontes = [Path(x) for x in c.get("brutos") or c.get("partes") or []]
+        if not fontes or not all(f.exists() for f in fontes):
+            raise _ausente(c)
+        if c.get("estado") == "copiando" or self._solto(c["id"]):
+            return fontes
+        try:
+            return self._guardar_giro(c) or fontes
+        except OSError as e:
+            log(f"{c.get('nome')}: não consegui guardar o giro no computador ({e}).", "aviso")
+            return fontes
+
+    def saindo(self, p):
+        """Este arquivo está num cartão que vai ser ejetado agora? (tocar direto dele seguraria o cartão)"""
+        return any(Path(v) in Path(p).parents for v in list(self._soltos))
 
     def _solto(self, cid):
         c = self.estado.clipe(cid) if self._soltos else None
@@ -155,14 +326,35 @@ class Visor:
             self._acorda.wait(2)
             self._acorda.clear()
             while True:
+                while self._tela_usa():
+                    time.sleep(0.05)
                 with self._lock:
-                    cid = self._fila.pop(0) if self._fila else None
+                    camera = bool(self._fila_camera)
+                    fila = self._fila_camera if camera else self._fila
+                    cid = fila.pop(0) if fila else None
+                    self._no_rapido = bool(cid)
                 if not cid:
                     break
                 try:
-                    self._preparar(cid)
+                    self._da_camera(cid) if camera else self._preparar(cid)
                 except Exception as e:
-                    log(f"Prévia: não consegui preparar o vídeo leve de um clipe ({e}).", "aviso")
+                    log(f"Prévia: não consegui preparar a prévia de um clipe ({e}).", "aviso")
+
+    def _leve_laco(self):
+        while True:
+            with self._lock:
+                cid = self._fila_leve.pop(0) if self._fila_leve else None
+            if not cid:
+                for k, le in list(self._leitores.items()):   # a tela já trocou para o vídeo leve
+                    if time.monotonic() - le.uso > 60 and (PASTA / f"{k}.mp4").exists():
+                        self._leitores.pop(k, None)
+                        le.encerrar(apagar=True)
+                time.sleep(0.5)
+                continue
+            try:
+                self._leve(cid)
+            except Exception as e:
+                log(f"Prévia: não consegui preparar o vídeo leve de um clipe ({e}).", "aviso")
 
     def _lembrar_fonte(self, c):
         """Guarda tamanho e data do original no clipe: com o cartão tirado, a prévia já feita continua abrindo."""
@@ -188,71 +380,272 @@ class Visor:
         self.estado.mudar(c["id"], partes_dur=ds, info=info)
         return dict(c, partes_dur=ds, info=info)
 
+    def _da_camera(self, cid):
+        """A câmera já grava junto um vídeo leve com os mesmos quadros (GoPro: GL….LRV). Trazer esse arquivo do
+        cartão leva ~1 s, contra minutos para fazer outro do original de 5.3K, e ele fica no computador: a prévia
+        abre na hora e continua abrindo depois que o cartão é ejetado."""
+        c = self.estado.clipe(cid)
+        if not c or _tem(c.get("proxy")) or self._solto(cid):
+            return
+        c = self._lembrar_fonte(c)
+        try:
+            k = _chave(c)
+        except FonteAusente:
+            return
+        alvo = next((x for x in (PASTA / f"{k}.mp4", PASTA / f"{k}.camera.mp4") if x.exists()), None)
+        if not alvo:
+            if ("camera", k) in self._nao_deu:
+                return
+            alvo = self._trazer_da_camera(c, k)
+            if not alvo:
+                self._nao_deu.add(("camera", k))
+                return
+        self.estado.mudar(cid, proxy=str(alvo))
+
+    def _trazer_da_camera(self, c, k):
+        info = c.get("info") or {}
+        for fontes in (c.get("partes") or [], c.get("brutos") or []):
+            leves = [_irmao_da_camera(f) for f in fontes]
+            if not leves or not all(leves):
+                continue
+            ds = _durs(self._somar_partes(c)) or []
+            if len(ds) != len(leves) or not all(
+                    _mesma_gravacao(ler_info(x), info, d, None if i else info.get("inicio"))
+                    for i, (x, d) in enumerate(zip(leves, ds))):
+                continue
+            if Path(fontes[0]).exists() and not _mesma_imagem(leves[0], fontes[0], min(ds[0] * 0.3, 8)):
+                continue
+            alvo = PASTA / f"{k}.camera.mp4"
+            tmp = PASTA / f"{k}.camera.part.mp4"
+            entrada = ["-i", str(leves[0])] if len(leves) == 1 else \
+                ["-f", "concat", "-safe", "0", "-i", self._lista(leves, f"{k}.camera")]
+            # sem recodificar; a GoPro marca a faixa de brilho errada no arquivo leve (os pixels são iguais aos do
+            # original, em faixa cheia): sem corrigir a marca a prévia abria esverdeada
+            faixa = ["-bsf:v", "h264_metadata=video_full_range_flag=1", "-color_range", "pc"] \
+                if info.get("range") == "pc" else []
+            self._rodar_atras([FFMPEG, "-v", "error", "-y", "-nostdin", *entrada, "-map", "0:v:0", "-c", "copy",
+                               *faixa, "-movflags", "+faststart", str(tmp)], c["id"])
+            if tmp.exists() and abs(ler_info(tmp)["duracao"] - sum(ds)) < 0.5:
+                tmp.replace(alvo)
+                return alvo
+            tmp.unlink(missing_ok=True)
+        return None
+
     def _preparar(self, cid):
+        """O que fica pronto em segundos: giro, caminho, decolagem/pouso, miniatura e tira."""
+        self._da_camera(cid)
         c = self.estado.clipe(cid)
         if not c or self._solto(cid):
             return
         c = self._somar_partes(self._lembrar_fonte(c))
         fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
-        if not fontes:
+        leve = c.get("proxy") if _tem(c.get("proxy")) else None
+        if not fontes and not leve:
             return
-        try:   # o giro e o caminho primeiro (segundos): a prévia abre estabilizada antes do vídeo leve (minutos)
-            self.dados(cid)
-        except Exception:
-            pass
-        # decolagem e pouso também antes do vídeo leve (segundos, contra minutos num take longo)
-        try:
-            self._voo(cid, fontes)
-        except Exception:
-            pass
+        if fontes:
+            try:   # o giro e o caminho primeiro: a prévia já abre estabilizada
+                if self.falta_giro(c):
+                    self._guardar_giro(c)
+                self.dados(cid)
+            except Exception:
+                pass
+            try:
+                self._voo(cid, fontes)
+            except Exception:
+                pass
         k = _chave(c)
+        # miniatura e tira saem do vídeo leve quando ele já existe: do original no cartão a tira levava 30 s
+        de = [Path(leve)] if leve else fontes
         mini = PASTA / f"{k}.jpg"
-        prox = PASTA / f"{k}.mp4"
         if not mini.exists():
             dur = (c.get("info") or {}).get("duracao") or 4
-            subprocess.run([FFMPEG, "-v", "error", "-y", "-ss", f"{min(dur * 0.3, 8):.2f}", "-i", str(fontes[0]),
-                            "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", str(mini)], capture_output=True)
-            if mini.exists():
-                self.estado.mudar(cid, miniatura=str(mini))
-        try:   # tira de passar o mouse na miniatura (segundos): antes do vídeo leve (minutos)
-            self._tira(cid, c, fontes, PASTA / f"{k}.tira.jpg")
-        except Exception:
-            pass
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-ss", f"{min(dur * 0.3, 8):.2f}", "-i", str(de[0]),
+                            "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", str(mini)], capture_output=True,
+                           **P.escondido())
+        if mini.exists() and c.get("miniatura") != str(mini):
+            self.estado.mudar(cid, miniatura=str(mini))
+        if ("tira", k) not in self._nao_deu:
+            try:   # tira de passar o mouse na miniatura
+                self._tira(cid, c, de, PASTA / f"{k}.tira.jpg")
+            except Exception:
+                pass
+            if not (PASTA / f"{k}.tira.jpg").exists():
+                self._nao_deu.add(("tira", k))
+        if fontes:
+            self._pedir_leve(cid)
+
+    def _leve(self, cid):
+        """O vídeo leve mais nítido, feito do original (minutos num take longo). A prévia não espera por ele quando
+        a câmera já gravou um."""
+        if self._passa == cid:
+            self._passa = None
+        c = self.estado.clipe(cid)
+        if not c or self._solto(cid):
+            return
+        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes")) if Path(x).exists()]
+        if not fontes:
+            return
+        k = _chave(c)
+        prox = PASTA / f"{k}.mp4"
         if not prox.exists():
-            tmp = prox.with_suffix(".part.mp4")
-            enc = (["-c:v", "h264_videotoolbox", "-b:v", "8M"] if P.IS_MAC else
-                   ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
-            entrada = ["-i", str(fontes[0])] if len(fontes) == 1 else \
-                ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, k)]
-            rc = self._rodar_leve([FFMPEG, "-v", "error", "-y", *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []),
-                                   *entrada, "-vf", f"scale={LARGURA_PROXY}:-2:flags=bicubic,format=yuv420p",
-                                   "-an", *enc, "-g", "12", "-color_range", "pc", "-movflags", "+faststart", str(tmp)], cid)
-            if self._solto(cid):
-                tmp.unlink(missing_ok=True)
+            if ("leve", k) in self._nao_deu:
                 return
-            if rc == 0 and tmp.exists():
-                tmp.replace(prox)
-            else:
-                tmp.unlink(missing_ok=True)
-        if prox.exists():
-            novo = {"proxy": str(prox), "miniatura": str(mini) if mini.exists() else None}
-            atual = self.estado.clipe(cid) or {}
-            if any(atual.get(k) != v for k, v in novo.items()):   # sem mudança, sem aviso: a interface pede de
-                self.estado.mudar(cid, **novo)                     # novo a cada aviso e isso virava um laço
+            fez = self._encher(self._leitor(c, k, fontes), cid, prox)
+            if not fez:
+                if self._solto(cid) or not self.estado.clipe(cid):
+                    return
+                if fez is None:               # cedeu a vez para o clipe que abriram agora
+                    self._pedir_leve(cid)
+                else:
+                    self._nao_deu.add(("leve", k))
+                return
+        if (self.estado.clipe(cid) or {}).get("proxy") != str(prox):   # sem mudança, sem aviso: a interface pede de
+            self.estado.mudar(cid, proxy=str(prox))                     # novo a cada aviso e isso virava um laço
         self._voo(cid, fontes)
+
+    @contextmanager
+    def na_frente(self):
+        """Enquanto a tela abre um vídeo, o cartão é só dela (com três voos importados juntos, o que a pessoa abria
+        esperava ~5 s pelos outros)."""
+        with self._lock:
+            self._abrindo += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._abrindo -= 1
+
+    def _tela_usa(self):
+        """A tela precisa do cartão agora: abrindo um vídeo, ou tocando com pouca folga à frente da agulha."""
+        return self._abrindo > 0 or any(le.apertado() for le in list(self._leitores.values()))
+
+    def _rodar_atras(self, cmd, cid=None):
+        """ffmpeg curto de segundo plano: congela enquanto a tela precisa do cartão, e larga tudo se ele vai ser
+        ejetado."""
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                **P.popen_group_kwargs(), **P.prioridade_baixa())
+        parado = False
+        try:
+            while proc.poll() is None and not self._solto(cid):
+                if self._tela_usa() != parado and P.suspend(proc, not parado):
+                    parado = not parado
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                P.suspend(proc, False)
+                proc.kill()
+                proc.wait()
+
+    # ------------------------------------------------------------ o original lido a partir da agulha
+    def _leitor(self, c, k, fontes):
+        with self._lock:
+            le = self._leitores.get(k)
+            if not le or le.fechado or le.erro:
+                entrada = ["-i", str(fontes[0])] if len(fontes) == 1 else \
+                    ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, f"{k}.leitor")]
+                info = c.get("info") or {}
+                le = self._leitores[k] = Leitor(PASTA / f"{k}.leitor", entrada, info.get("fps") or 30,
+                                                sum(_durs(c) or [info.get("duracao") or 0]), c["id"],
+                                                disputado=lambda: self._abrindo > 0, fontes=fontes,
+                                                pix=info.get("pix_fmt") or "")
+            return le
+
+    def _fluxo_pronto(self, c):
+        """O vídeo já estabilizado, lido a partir da agulha como o original: o arquivo final de 5.3K tocado direto
+        chega à tela a uns 10 quadros por segundo."""
+        f = next((Path(x) for x in c.get("saidas") or [c.get("saida")] if _tem(x)), None)
+        if not f:
+            raise FileNotFoundError("o vídeo estabilizado não está na pasta do projeto")
+        st = f.stat()
+        k = "p" + hashlib.md5(f"{f}|{st.st_size}|{st.st_mtime}".encode()).hexdigest()[:13]
+        with self._lock:
+            for x, le in list(self._leitores.items()):     # os de outros vídeos prontos que ninguém está vendo
+                if x[0] == "p" and x != k and time.monotonic() - le.uso > 60:
+                    self._leitores.pop(x).encerrar()
+            le = self._leitores.get(k)
+            if not le or le.fechado or le.erro:
+                info = ler_info(f)
+                le = self._leitores[k] = Leitor(PASTA / f"{k}.leitor", ["-i", str(f)], info.get("fps") or 30,
+                                                info.get("duracao") or 0, c["id"], fontes=[f],
+                                                pix=info.get("pix_fmt") or "", largura=LARGURA_PRONTO)
+        return k, le
+
+    def fluxo(self, cid, ms=0, pronto=False):
+        """O que a tela toca agora: o vídeo leve, se a câmera gravou um, ou o original lido a partir da agulha.
+        `pronto`: o vídeo já estabilizado (`ms` conta do começo dele)."""
+        with self._lock:
+            self._aberto = cid
+        c = self.estado.clipe(cid)
+        if not c:
+            raise KeyError(cid)
+        if pronto:
+            return self._abrir_leitura(*self._fluxo_pronto(c), ms)
+        if _tem(c.get("proxy")):
+            return {"proxy": c["proxy"]}
+        c = self._somar_partes(self._lembrar_fonte(c))
+        fontes = next((fs for fs in ([Path(x) for x in c.get(k) or []] for k in ("brutos", "partes"))
+                       if fs and all(f.exists() for f in fs)), None) if c.get("estado") != "copiando" else \
+            [Path(x) for x in c.get("partes") or [] if Path(x).exists()]
+        if not fontes or self._solto(cid):
+            raise _ausente(c)
+        k = _chave(c)
+        return self._abrir_leitura(k, self._leitor(c, k, fontes), ms)
+
+    @staticmethod
+    def _abrir_leitura(k, le, ms):
+        r = le.abrir(max(0, min(le.total - 1, int(ms / 1000 * le.num / le.den / 12 + 1e-6))))
+        if not r:
+            raise RuntimeError(le.erro or "não consegui ler o vídeo")
+        return dict(r, k=k)
+
+    def trecho(self, k, v, i, de):
+        """Arquivo do pedaço i (-1 = o começo, que diz como decodificar), ou o código da resposta: 410 = acabou esta
+        leitura, 204 = o vídeo termina antes, 202 = a agulha já foi para outro ponto."""
+        le = self._leitores.get(k)
+        if not le or le.fechado or not le.cabeca.exists() or le.versao() != v:
+            return 410
+        if i < 0:
+            return le.cabeca
+        return le.pedir(i, de) or (410 if le.erro or le.fechado else 204 if i >= le.total else 202)
+
+    def _encher(self, le, cid, alvo):
+        """Segue a leitura até o fim sem disputar a máquina com a estabilização: com a fila trabalhando, só lê o que
+        a tela pede. (No Windows de teste, um take de 6 s que exportava em 51 s passou de 20 min com o vídeo leve de
+        outro clipe rodando junto.) True = pronto, False = não deu, None = cedeu a vez a outro clipe."""
+        try:
+            while True:
+                if self._solto(cid) or not self.estado.clipe(cid):
+                    le.encerrar()
+                    return False
+                if le.erro:
+                    return False
+                if le.completo():
+                    return le.juntar(alvo)
+                if self._passa not in (None, cid):
+                    return None
+                le.livre = not self._ocupada()
+                if le.livre:
+                    le.seguir()
+                elif time.monotonic() - le.uso > 5:     # ninguém está vendo este: larga o cartão e a placa já
+                    le.parar()
+                time.sleep(0.3)
+        finally:
+            le.livre = False
+            if time.monotonic() - le.uso > 5:      # ninguém está vendo: solta a placa de vídeo já
+                le.parar()
 
     def _tira(self, cid, c, fontes, alvo):
         """Tira de quadros para passar o mouse na miniatura (como no Resolve): TIRA_N quadros espalhados pelo
-        vídeo, lado a lado num JPG só. Lê só os quadros-chave do original: ~6 s num voo de 4 min, uma vez."""
+        vídeo, lado a lado num JPG só. Lê só os quadros-chave (-discard: nem busca os outros no cartão)."""
         if not alvo.exists():
             dur = sum(float((ler_info(str(f)) or {}).get("duracao") or 0) for f in fontes) if len(fontes) > 1 else \
-                float((c.get("info") or {}).get("duracao") or 0)
+                float((c.get("info") or {}).get("duracao") or 0)   # (o vídeo leve já vem com as partes emendadas)
             if dur <= 0:
                 return
             tmp = alvo.with_suffix(".part.jpg")
             entrada = ["-i", str(fontes[0])] if len(fontes) == 1 else \
                 ["-f", "concat", "-safe", "0", "-i", self._lista(fontes, _chave(c))]
-            subprocess.run([FFMPEG, "-v", "error", "-y", "-skip_frame", "nokey",
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-discard", "nokey", "-skip_frame", "nokey",
                             *(["-hwaccel", "videotoolbox"] if P.IS_MAC else []), *entrada, "-an",
                             "-vf", f"fps={TIRA_N}/{dur:.3f},scale={TIRA_L}:-2,tile={TIRA_N}x1", "-frames:v", "1",
                             "-q:v", "5", "-f", "image2", str(tmp)], capture_output=True, **P.prioridade_baixa())
@@ -262,36 +655,19 @@ class Visor:
         if (self.estado.clipe(cid) or {}).get("tira") != str(alvo):
             self.estado.mudar(cid, tira=str(alvo))
 
-    def mexendo(self):
-        """A prévia está tocando ou a agulha andou: o vídeo leve pausa por alguns segundos."""
-        self._mexendo_ate = time.monotonic() + 4.0
+    def mexendo(self, original=True):
+        """A prévia está tocando ou a agulha andou: por alguns segundos as contas de fundo deixam o processador
+        para a tela e, se ela lê o original, o vídeo leve pausa."""
+        G.tela_tocando_ate = time.monotonic() + 4.0
+        if original:
+            self._mexendo_ate = G.tela_tocando_ate
         return {}
 
-    def _rodar_leve(self, cmd, cid=None):
-        """Roda o ffmpeg do vídeo leve sem disputar a máquina com a estabilização: enquanto a fila estiver
-        trabalhando ele fica congelado e continua de onde parou quando ela terminar. (No Windows de teste, um take
-        de 6 s que exportava em 51 s passou de 20 min com o vídeo leve de outro clipe rodando junto.)
-        Devolve o código de saída do ffmpeg."""
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                **P.popen_group_kwargs(), **P.prioridade_baixa())
-        parado = False
-        try:
-            while proc.poll() is None:
-                if cid and self._solto(cid):      # o cartão vai ser ejetado: larga o arquivo agora
-                    break
-                # parado enquanto a fila renderiza ou enquanto a pessoa mexe na prévia: o original de 5.3K
-                # sai do mesmo disco e do mesmo decodificador, e pular na agulha levava ~3 s com os dois juntos
-                ocupada = (time.monotonic() < getattr(self, "_mexendo_ate", 0.0)
-                           or any(c.get("estado") in RENDERIZANDO for c in self.estado.foto()["clipes"]))
-                if ocupada != parado and P.suspend(proc, ocupada):
-                    parado = ocupada
-                time.sleep(0.5)
-        finally:
-            if proc.poll() is None:      # saiu por erro no meio: não deixa o ffmpeg congelado para sempre
-                P.suspend(proc, False)
-                proc.kill()
-                proc.wait()
-        return proc.returncode
+    def _ocupada(self):
+        """Hora de o vídeo leve esperar: a fila renderiza, outro clipe está sendo preparado ou a tela toca o próprio
+        original (do mesmo disco e do mesmo decodificador)."""
+        return (time.monotonic() < self._mexendo_ate or self._no_rapido or self._tela_usa()
+                or any(c.get("estado") in RENDERIZANDO for c in self.estado.foto()["clipes"]))
 
     def _voo(self, cid, fontes):
         """Decolagem e pouso já na prévia (a linha do tempo mostra o mesmo recorte que vai sair no render)."""
@@ -314,6 +690,7 @@ class Visor:
                 if not ds:
                     return
             giro, ini, nq = [], 0.0, 0
+            fontes = self._para_o_giro(c)
             # vídeo em várias partes (voo DJI dividido): o giro de cada uma emendado no tempo, senão o pouso
             # caía no fim da primeira parte e a exportação cortava o resto
             for i, f in enumerate(fontes):
@@ -353,9 +730,10 @@ class Visor:
         return str(lista)
 
     # ------------------------------------------------------------ dados da prévia na placa de vídeo
-    def dados(self, cid):
+    def dados(self, cid, rapido=False):
         """Lente (tabela ângulo -> raio), giro e zoom de cada quadro, e o tamanho de saída — tudo do Gyroflow,
-        com os ajustes ATUAIS do clipe. ~1 s; fica guardado pelos ajustes."""
+        com os ajustes ATUAIS do clipe. ~1 s; fica guardado pelos ajustes. `rapido`: o motor FlowFPV leva ~3 s num
+        voo de 5 min; a tela abre com uma versão de 0,5 s ("rapido": true) e pede a completa em seguida."""
         c = self.estado.clipe(cid)
         if not c:
             raise KeyError(cid)
@@ -369,6 +747,8 @@ class Visor:
         k = _chave(c, extra)
         if k in self._dados:
             return self._dados[k]
+        if rapido and estab.get("motor") == "flowfpv" and not (PASTA / f"{k}.previa.json").exists():
+            return dict(self._montar_dados(c, estab, rapido=True), rapido=True)
         # o mesmo cálculo pedido duas vezes (a tela e a preparação) espera o primeiro em vez de refazer
         with self._lock:
             trava = self._travas_dados.setdefault(k, threading.Lock())
@@ -378,16 +758,20 @@ class Visor:
             return self._dados_calc(c, estab, k)
 
     def _dados_calc(self, c, estab, k):
-        cid = c["id"]
         arq = PASTA / f"{k}.previa.json"
         if arq.exists():
             d = json.loads(arq.read_text(encoding="utf-8"))
             self._dados[k] = d
             return d
+        d = self._montar_dados(c, estab)
+        arq.write_text(json.dumps(d), encoding="utf-8")
+        self._dados[k] = d
+        return d
+
+    def _montar_dados(self, c, estab, rapido=False):
+        cid = c["id"]
         exe = self._exe()
-        fontes = [Path(x) for x in (c.get("brutos") or c.get("partes"))]
-        if not all(f.exists() for f in fontes):
-            raise _ausente(c)
+        fontes = self._para_o_giro(c)
         info = c["info"]
         ds = _durs(c) if len(fontes) > 1 else None
         if len(fontes) > 1 and not ds:
@@ -398,24 +782,21 @@ class Visor:
         # vídeo em várias partes (voo DJI dividido): cada parte é calculada e emendada no tempo
         for i, f in enumerate(fontes):
             inf = dict(info, duracao=ds[i]) if ds else info
-            qi, le = self._quadros(exe, f, estab, inf, area)
+            qi, le = self._quadros(exe, f, estab, inf, area, rapido)
             q += [[round(x[0] + ini * 1000, 3), *x[1:]] for x in qi]
             lente = lente or le
             ini += ds[i] if ds else 0
-        d = {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
-             "quadros": q, "lente": lente, "proporcao": estab.get("proporcao", "original")}
-        arq.write_text(json.dumps(d), encoding="utf-8")
-        self._dados[k] = d
-        return d
+        return {"fps": info.get("fps") or 30, "fonte": [info["largura"], info["altura"]], "saida": [ow, oh],
+                "quadros": q, "lente": lente, "proporcao": estab.get("proporcao", "original")}
 
-    def _quadros(self, exe, fonte, estab, info, area):
+    def _quadros(self, exe, fonte, estab, info, area, rapido=False):
         """Correção e zoom de cada quadro de um arquivo, e a lente: [(t_ms, q0..q3, fov)], lente."""
         src, _ = G.no_alcance(fonte, area)
         p, _ = G.preset(estab, self.estado.prefs, info, area, "x.mp4", src)
         if estab.get("motor") == "flowfpv":
             from . import motor as MO
             from . import proprio as PR
-            c2 = PR.caminho(exe, src, estab, info, p)
+            c2 = PR.caminho(exe, src, estab, info, p, rapido=rapido)
             r = MO.qn(MO.qmul(MO.conj(c2["org"]), c2["stab"]))
             q = [[round(float(t), 3), round(float(a[0]), 7), round(float(a[1]), 7), round(float(-a[2]), 7),
                   round(float(-a[3]), 7), round(float(f), 5)] for t, a, f in zip(c2["t"], r, c2["fov"])]
@@ -427,7 +808,7 @@ class Visor:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(2) as ex:   # as duas perguntas ao Gyroflow ao mesmo tempo (~metade do tempo)
             fq = ex.submit(G.giro, exe, src, p)
-            fl = ex.submit(self._lente, exe, src, p)
+            fl = ex.submit(lente_do_arquivo, exe, src, p)
             quadros, lente = sorted(fq.result(), key=lambda x: x["frame"]), fl.result()
         q = []
         for x in quadros:

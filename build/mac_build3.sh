@@ -62,7 +62,8 @@ cp "$SRC/app.py" "$SRC/janela.py" "$C/Resources/app3/"
 rsync -a --exclude __pycache__ "$SRC/nucleo" "$C/Resources/app3/"
 rsync -a "$SRC/interface/dist" "$C/Resources/app3/interface/"
 cp "$HERE/arquivos/icone.icns" "$C/Resources/AppIcon.icns"
-if [ -n "${TESTE:-}" ]; then echo "cópia de teste" > "$C/Resources/app3/TESTE"; fi
+# TESTE_ORIGEM: endereço de onde a cópia de teste se atualiza (nucleo/atualizar.py); sem ele, ela nunca procura versão nova
+if [ -n "${TESTE:-}" ]; then echo "${TESTE_ORIGEM:-cópia de teste}" > "$C/Resources/app3/TESTE"; fi
 
 cat > "$C/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>

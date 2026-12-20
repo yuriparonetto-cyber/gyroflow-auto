@@ -371,6 +371,7 @@ class Fila:
                 f"({'HyperSmooth Pro' if usar_hsp else ('motor FlowFPV, ' if usar_proprio else '') + aj['estab']['proporcao']}, "
                 f"{('suavidade ' + str(aj['estab'].get('suavidade', 40))) if usar_proprio else ('uniformidade ' + str(aj['estab']['uniformidade']))}).")
             self.estado.mudar(cid, estado="pronto", saida=finais[0], saidas=finais, assinatura_saida=assinatura(aj),
+                              saidas_ini=[t[0] if t else 0 for t in (trechos or [None])],   # onde cada arquivo começa
                               erro=None, feito=time.time())
             self.estado.anotar_feito(cid)
             with self._lock:

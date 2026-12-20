@@ -26,6 +26,10 @@ export async function post(rota, dados = {}) {
 // Endereço de um arquivo local (vídeo, miniatura) servido pelo núcleo
 export const arquivo = (caminho) => `/arquivo?c=${encodeURIComponent(caminho)}&chave=${encodeURIComponent(chave)}`
 
+// Pedaço do original lido a partir da agulha (i = -1: o começo, que diz como decodificar)
+export const trecho = (f, i, de, signal) =>
+  fetch(`/trecho?k=${f.k}&v=${f.v}&i=${i}&de=${de}&chave=${encodeURIComponent(chave)}`, { signal })
+
 // Eventos ao vivo: reconecta sozinho se o núcleo reiniciar
 export function ouvir(aoReceber, aoMudarConexao) {
   let es

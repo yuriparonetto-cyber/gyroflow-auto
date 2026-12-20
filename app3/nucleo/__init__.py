@@ -11,7 +11,7 @@ from . import proprio as PR
 from . import cor as COR
 from . import plataforma as P
 from .base import HISTORICO, TESTE, eventos, garantir_pastas, log
-from .estado import Estado
+from .estado import ESTADOS_ATIVOS, Estado
 
 
 class Nucleo:
@@ -45,7 +45,7 @@ class Nucleo:
                     self.visor.preparar(c["id"])                 # e é recalculado em segundo plano
         from .atualizar import Atualizacao
         from .servidor import VERSAO
-        self.atualizacao = Atualizacao(VERSAO)
+        self.atualizacao = Atualizacao(VERSAO, self.ocupado)
         log(f"{P.NOME_APP} ligado.")
 
     def _novos_clipes(self):
@@ -55,8 +55,17 @@ class Nucleo:
             m = q.get()
             if m["tipo"] == "clipe":
                 c = m["dados"]
-                if c.get("brutos") and c.get("estado") != "copiando" and not c.get("proxy"):
-                    self.visor.preparar(c["id"])
+                if c.get("brutos") and c.get("estado") != "copiando":
+                    if not c.get("proxy") or not c.get("tira"):
+                        self.visor.preparar(c["id"])
+                elif not c.get("proxy"):
+                    self.visor.da_camera(c["id"])      # ainda copiando do cartão: a prévia já pode abrir
+
+    def ocupado(self):
+        """Vídeo na fila ou sendo feito, ou cartão em uso: não é hora de fechar o app para atualizar."""
+        f = self.fila.foto()
+        return bool(f["ordem"] or f["atuais"] or (self.cartoes and self.cartoes.ocupado())
+                    or any(c["estado"] in ESTADOS_ATIVOS for c in self.estado.foto()["clipes"]))
 
     # ------------------------------------------------------------ leituras (GET /api/<rota>)
     def consultar(self, rota, q):
@@ -66,7 +75,9 @@ class Nucleo:
             exe = G.gyroflow(self.estado.prefs.get("gyroflow"))
             f.update(fila=self.fila.foto(), versao=VERSAO, teste=TESTE, plataforma="mac" if P.IS_MAC else "windows",
                      cartoes=list(self.cartoes.pendentes.values()) if self.cartoes else [],
-                     atualizacao=None if TESTE else self.atualizacao.nova, hsp=HSP.situacao(), flowfpv=PR.disponivel(), luts=COR.meus_luts(),
+                     entregas=self.cartoes.entregas() if self.cartoes else [],
+                     sinais=self.cartoes.sinais() if self.cartoes else [],
+                     atualizacao=self.atualizacao.foto(), veio_de=self.atualizacao.veio_de, hsp=HSP.situacao(), flowfpv=PR.disponivel(), luts=COR.meus_luts(),
                      gyro={"achou": bool(exe), "loja": bool(exe) and P.gyroflow_da_loja(exe)})
             return f
         if rota == "hsp":
@@ -74,9 +85,15 @@ class Nucleo:
         if rota == "historico":
             return {"linhas": ultimas_linhas(int((q.get("n") or ["300"])[0]))}
         if rota == "previa/dados":
-            return self.visor.dados(q["id"][0])
+            if not q.get("rapido"):
+                return self.visor.dados(q["id"][0])
+            with self.visor.na_frente():
+                return self.visor.dados(q["id"][0], rapido=True)
+        if rota == "previa/fluxo":
+            with self.visor.na_frente():
+                return self.visor.fluxo(q["id"][0], float((q.get("ms") or ["0"])[0]), bool(q.get("pronto")))
         if rota == "previa/mexendo":
-            return self.visor.mexendo()
+            return self.visor.mexendo(bool(q.get("original")))
         if rota == "previa/exato":
             return self.visor.exato(q["id"][0], float(q["ms"][0]), int((q.get("largura") or ["1080"])[0]))
         if rota == "previa/lut":
@@ -143,6 +160,8 @@ class Nucleo:
             return self.cartoes.segurar(d["id"])
         if rota == "cartoes/ejetar":
             return self.cartoes.ejetar(d["id"])
+        if rota == "cartoes/dispensar":
+            return self.cartoes.dispensar(d["id"])
         if rota == "cartoes/ignorar":
             return self.cartoes.ignorar(d["id"])
         if rota == "importar":
@@ -168,8 +187,14 @@ class Nucleo:
             return {"ok": True}
         if rota == "hsp/permissao":        # abre Ajustes do Sistema > Acessibilidade
             return HSP.abrir_permissao()
-        if rota == "atualizacao/baixar":   # abre o instalador novo no navegador
-            return self.atualizacao.baixar()
+        if rota == "atualizacao/procurar":
+            return self.atualizacao.perguntar() if d.get("pediu") else self.atualizacao.voltou()
+        if rota == "atualizacao/instalar":   # baixa, confere, troca o app e abre de novo
+            return self.atualizacao.instalar()
+        if rota == "atualizacao/cancelar":
+            return self.atualizacao.cancelar()
+        if rota == "atualizacao/navegador":  # se não der por dentro: baixa o instalador no navegador
+            return self.atualizacao.no_navegador()
         if rota == "mostrar":              # abre a pasta / mostra o arquivo no Finder ou Explorer
             P.open_path(Path(d["caminho"]))
             return {"ok": True}

@@ -104,6 +104,10 @@ def escondido():
 
 def tool(name):
     """ffmpeg / ffprobe / mp4_merge: primeiro o que veio no pacote, depois o sistema."""
+    if IS_MAC:      # dentro do próprio .app: os atalhos em BIN_DIR são de quem abriu por último (um app aberto de
+        p = Path(__file__).resolve().parents[2] / "bin" / name   # dentro do .dmg os deixava apontando para o nada)
+        if p.exists():
+            return str(p)
     p = BIN_DIR / (name + EXE)
     if p.exists():
         return str(p)

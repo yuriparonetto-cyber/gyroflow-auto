@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { fade, fly } from 'svelte/transition'
-  import { app, carregar, iniciarEventos, projetoAtivo, toast, ATIVOS } from './lib/estado.svelte.js'
+  import { app, atualizar, carregar, entregando, iniciarEventos, projetoAtivo, toast, ATIVOS } from './lib/estado.svelte.js'
   import { post } from './lib/api.js'
   import Icone from './comp/Icone.svelte'
   import Seg from './comp/Seg.svelte'
@@ -9,6 +9,7 @@
   import Helice from './comp/Helice.svelte'
   import Abertura from './comp/Abertura.svelte'
   import Toasts from './comp/Toasts.svelte'
+  import BarraVersao from './comp/BarraVersao.svelte'
   import Contagem from './comp/Contagem.svelte'
   import Excluir from './comp/Excluir.svelte'
   import FilaGaveta from './comp/FilaGaveta.svelte'
@@ -24,7 +25,11 @@
   let pouso = $state()
   onMount(() => {
     carregar().catch((e) => (erro = e.message))
-    return iniciarEventos()
+    // a janela voltou para a frente: vê se saiu versão nova (o núcleo limita a uma vez a cada 2 minutos)
+    const voltou = () => post('atualizacao/procurar').catch(() => {})
+    window.addEventListener('focus', voltou)
+    const parar = iniciarEventos()
+    return () => { window.removeEventListener('focus', voltou); parar() }
   })
 
   const NAV = [['inicio', 'Início', 'inicio'], ['projeto', 'Projeto', 'pasta'], ['historico', 'Histórico', 'relogio'], ['ajustes', 'Ajustes do app', 'ajustes']]
@@ -34,6 +39,9 @@
   let telaVista = app.tela
   $effect(() => { if (app.tela !== telaVista) { telaVista = app.tela; trocou = true } })
   const trabalhando = $derived(Object.values(app.clipes).filter((c) => ATIVOS.includes(c.estado)).length)
+  const faixa = $derived(fase === 'fim' && app.atualizacao && app.versaoDepois !== app.atualizacao.v)
+  // os avisos do alto descem junto com a faixa
+  $effect(() => document.documentElement.style.setProperty('--topo', faixa ? '42px' : '0px'))
 
   // ---- arrastar e soltar: a zona decide o que acontece
   let arrastando = $state(false)
@@ -78,10 +86,17 @@
   }
   // o vídeo aberto pertence à tela do projeto: saiu dela (menu, atalho…), ele fecha
   $effect(() => { if (app.tela !== 'projeto' && app.clipeAberto) app.clipeAberto = null })
+  // exportando ou copiando para o cartão, a placa de vídeo é do vídeo: nada na tela fica se mexendo sem parar.
+  // Animação contínua, por menor que seja, faz o sistema remontar a janela inteira a cada quadro (medido: 1/4 da GPU).
+  // Vale também com a pessoa em outro programa: pode ser ele que está exportando.
+  let focado = $state(true)
+  $effect(() => { document.documentElement.classList.toggle('leve', !focado || trabalhando > 0 || entregando().length > 0) })
 </script>
 
-<svelte:window ondragover={sobre} ondragleave={sai} ondrop={solta} />
+<svelte:window onblur={() => (focado = false)} onfocus={() => (focado = true)} onpointerdown={() => (focado = true)} ondragover={sobre} ondragleave={sai} ondrop={solta} />
 
+<div class="janela">
+{#if faixa}<BarraVersao />{/if}
 <div class="app" class:monta={fase === 'voa' || fase === 'pouso'}>
   <aside>
     <div class="marca" class:voando={fase === 'logo' || fase === 'voa'}>
@@ -110,13 +125,13 @@
         <span class="ps"><Icone nome="seta" tam={14} /></span>
       </button>
     {/if}
-    {#if app.atualizacao}
-      <button class="nova" onclick={() => post('atualizacao/baixar', {})} title="Baixa o instalador novo; abra e instale por cima">
-        <Icone nome="refazer" tam={15} /><span><b>Versão {app.atualizacao.v}</b>Clique para baixar</span>
+    {#if app.atualizacao && !faixa && fase === 'fim'}
+      <button class="nova" onclick={atualizar} title="Baixa, instala e abre de novo sozinho">
+        <Icone nome="refazer" tam={15} /><span><b>Versão {app.atualizacao.v}</b>Atualizar agora</span>
       </button>
     {/if}
     <div class="status" class:off={!app.conectado}>
-      <i></i>{app.conectado ? (trabalhando ? 'Trabalhando' : 'Ligado') : 'Reconectando…'}
+      <i></i>{app.conectado ? (trabalhando ? 'Trabalhando' : entregando().length ? 'Copiando para o cartão' : 'Ligado') : 'Reconectando…'}
     </div>
   </aside>
 
@@ -139,6 +154,7 @@
     <Editor />
   </main>
 </div>
+</div>
 
 {#if fase === 'fim'}<Contagem />{/if}
 <Excluir />
@@ -158,7 +174,8 @@
 <style>
   .teste { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 9.5px; font-weight: 800;
     letter-spacing: .06em; text-transform: uppercase; color: #1a1300; background: #ffcf4a; vertical-align: 1px; }
-  .app { display: grid; grid-template-columns: 232px 1fr; height: 100vh; }
+  .janela { display: flex; flex-direction: column; height: 100vh; }
+  .app { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px 1fr; grid-template-rows: minmax(0, 1fr); }
   aside { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 18px 12px 14px; border-right: 1px solid var(--linha);
     background: linear-gradient(180deg, #0f1218, var(--bg2) 40%); }
   .marca { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
@@ -202,6 +219,7 @@
   .nova b { color: var(--texto); font-size: 12.5px; }
   .status { display: flex; align-items: center; gap: 8px; padding: 10px 12px 2px; font-size: 12px; color: var(--ok); font-weight: 600; }
   .status i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px rgba(52, 211, 153, .18); animation: vivo 2.4s ease-in-out infinite; }
+  :global(html.leve) .status i { animation: none; }
   .status.off { color: var(--aviso); }
   .status.off i { box-shadow: 0 0 0 3px rgba(251, 191, 36, .18); }
   @keyframes vivo { 50% { opacity: .45; } }

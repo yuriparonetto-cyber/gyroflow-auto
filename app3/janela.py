@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import threading
 
 import webview
 from webview.dom import DOMEventHandler
@@ -54,6 +55,17 @@ class Api:
     def sair(self):
         ESTADO["saindo"] = True
         ESTADO["janela"].destroy()
+
+
+def sair_para_atualizar():
+    """A versão nova já está no lugar: fecha este app sem perguntar nada (quem abre o novo espera este acabar)."""
+    t = threading.Timer(6, os._exit, args=(0,))      # se a janela demorar a fechar
+    t.daemon = True
+    t.start()
+    if ESTADO["ao_sair"]:
+        ESTADO["ao_sair"]()
+    ESTADO["saindo"] = True
+    ESTADO["janela"].destroy()
 
 
 def mostrar():

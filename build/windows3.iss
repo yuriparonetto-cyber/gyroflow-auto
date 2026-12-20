@@ -48,9 +48,11 @@ Name: "{userdesktop}\FlowFPV"; Filename: "{app}\python\pythonw.exe"; Parameters:
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\GyroflowAuto.pyw"""; WorkingDir: "{app}"; Description: "Abrir o FlowFPV agora"; Flags: postinstall nowait skipifsilent
+; atualização de dentro do app (nucleo/atualizar.py chama com /SILENT /ATUALIZAR=1): abre o app novo no fim, sem perguntar
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\GyroflowAuto.pyw"""; WorkingDir: "{app}"; Flags: nowait; Check: Atualizando
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*GyroflowAuto.pyw*' -or $_.CommandLine -like '*Gyroflow Auto\app3*' -or $_.CommandLine -like '*FlowFPV\app3*' } | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }"""; Flags: runhidden; RunOnceId: "ParaGyroflowAuto3"
+Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and ($_.CommandLine -like '*GyroflowAuto.pyw*' -or $_.CommandLine -like '*Gyroflow Auto\app3*' -or $_.CommandLine -like '*FlowFPV\app3*') } | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }"""; Flags: runhidden; RunOnceId: "ParaGyroflowAuto3"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
@@ -60,6 +62,11 @@ Type: filesandordirs; Name: "{app}"
 // depois que ela terminar o vídeo que estiver estabilizando)
 var
   AtalhoNaMesa: Boolean;
+
+function Atualizando: Boolean;
+begin
+  Result := ExpandConstant('{param:ATUALIZAR|0}') = '1';
+end;
 
 function TinhaAtalhoNaMesa: Boolean;
 begin
@@ -71,7 +78,7 @@ var
   R: Integer;
 begin
   AtalhoNaMesa := FileExists(ExpandConstant('{userdesktop}\Gyroflow Auto.lnk'));
-  Exec('powershell.exe', '-NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like ''*GyroflowAuto.pyw*'' -or $_.CommandLine -like ''*Gyroflow Auto\app3*'' -or $_.CommandLine -like ''*FlowFPV\app3*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
+  Exec('powershell.exe', '-NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like ''*GyroflowAuto.pyw*'' -or $_.CommandLine -like ''*Gyroflow Auto\app3*'' -or $_.CommandLine -like ''*FlowFPV\app3*'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
        '', SW_HIDE, ewWaitUntilTerminated, R);
   Result := '';
 end;

@@ -4,7 +4,8 @@
   import { onDestroy, untrack } from 'svelte'
   import { get, post, arquivo } from '../lib/api.js'
   import { Previa } from '../lib/gl.js'
-  import { tempo, toast } from '../lib/estado.svelte.js'
+  import { app, tempo, toast } from '../lib/estado.svelte.js'
+  import { Fluxo, pedirFluxo, temFluxo } from '../lib/fluxo.js'
   import Icone from './Icone.svelte'
   import Helice from './Helice.svelte'
   let { clipe } = $props()
@@ -39,7 +40,7 @@
   // a caixa da prévia tem o formato da saída (9:16 em pé, 1:1…) e cresce até onde a janela deixa
   const PROP = { '16:9': 16 / 9, '4:3': 4 / 3, '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1 }
   const razaoFonte = $derived((clipe.info?.largura || 16) / (clipe.info?.altura || 9))
-  const razao = $derived(antes ? razaoFonte
+  const razao = $derived(soPronto && formaPronto ? formaPronto : antes ? razaoFonte
     : PROP[clipe.ajustes?.estab?.proporcao] ?? (dados?.saida ? dados.saida[0] / dados.saida[1] : razaoFonte))
   $effect(() => { razao; requestAnimationFrame(() => desenhar()) })
 
@@ -47,11 +48,78 @@
   // (só quando troca de clipe ou quando passa a faltar algo: pedir a cada mudança do clipe virava um laço
   //  sem fim se o cálculo falhasse — ex.: Gyroflow não encontrado)
   const idClipe = $derived(clipe.id)
-  // enquanto o vídeo leve não fica pronto (minutos num take longo de 5.3K), a prévia usa o próprio original:
-  // o Mac decodifica HEVC por hardware. Se não tocar (ex.: Windows sem o codec), espera o vídeo leve.
-  let originalFalhou = $state(null)
+  // (os efeitos usam idClipe e as assinaturas, que só mudam quando o valor muda: com `clipe` direto, cada aviso do
+  //  núcleo sobre o clipe pedia tudo de novo)
+  // de onde vem a imagem, em ordem: o vídeo leve; o original lido a partir da agulha (FLUXO); o vídeo já estabilizado,
+  // lido do mesmo jeito (PRONTO). Tocar um 5.3K direto, original ou pronto, chega à tela a ~10 quadros por segundo: só
+  // se a leitura falhar.
+  const FLUXO = 'fluxo', PRONTO = 'fluxo do pronto'
+  let falhou = $state([])
   const original = $derived((clipe.brutos?.length ? clipe.brutos : clipe.partes)?.[0])
-  const fonteVideo = $derived(clipe.proxy ? arquivo(clipe.proxy) : original && originalFalhou !== clipe.id ? arquivo(original) : null)
+  const pronto = $derived((clipe.saidas?.length ? clipe.saidas : [clipe.saida]).filter(Boolean)[0])
+  let erroDados = $state('')       // sem o original não dá para calcular o giro: aí o vídeo pronto é melhor que o bruto
+  const melhor = $derived((erroDados && pronto ? [temFluxo && PRONTO, pronto, clipe.proxy, temFluxo && FLUXO, original]
+    : [clipe.proxy, temFluxo && FLUXO, temFluxo && pronto && PRONTO, original, pronto]).find((x) => x && !falhou.includes(x)) ?? null)
+  const desiste = (x) => { if (!falhou.includes(x)) falhou = [...falhou, x] }
+  // conectaram um cartão: o que não abria pode abrir agora
+  const cartoes = $derived(app.cartoes.map((c) => c.id).join())
+  let cartoesAntes = null
+  let deNovo = $state(0)
+  let reabrir = $state(0)
+  // deram play antes de a imagem chegar, ou a fonte caiu tocando (ejetaram o cartão): toca assim que houver imagem
+  let querTocar = false
+  $effect(() => { idClipe; querTocar = false })
+  function fonteCaiu() { if (tocando && falhou.includes(fonte)) { parar(); querTocar = true } }
+  $effect(() => {
+    const c = cartoes
+    untrack(() => {
+      if (cartoesAntes !== null && c.length > cartoesAntes.length) {
+        falhou = []
+        if (erroDados) deNovo++
+        if (fluxo?.morto) { if (tocando) { parar(); querTocar = true } reabrir++ }
+      }
+      cartoesAntes = c
+    })
+  })
+  // a fonte só troca com a prévia parada (o vídeo leve mais nítido fica pronto no meio da reprodução)
+  let fonte = $state(null)
+  $effect(() => { const m = melhor; if (!tocando) untrack(() => { if (fonte !== m) { tQuadro = null; fonte = m } }) })
+  let fluxo = $state.raw(null)
+  $effect(() => {
+    if (fonte !== FLUXO && fonte !== PRONTO) return
+    reabrir
+    let vale = true
+    const id = idClipe, qual = fonte, daqui = () => Math.max(0, pos - (qual === PRONTO ? desvio : 0))
+    untrack(async () => {
+      let f = null
+      for (let vez = 0; vale && vez < 2 && !f; vez++) {      // (o núcleo pode ter recomeçado a leitura)
+        try {
+          const r = await pedirFluxo(id, daqui(), qual === PRONTO)
+          if (!vale) return
+          if (r.proxy) return                               // a câmera gravou um vídeo leve: ele chega pelo clipe
+          f = fluxo = new Fluxo(r, daqui() / 1000, () => {
+            if (!vale) return
+            desiste(qual)
+            if (!(video?.readyState > 2)) fonteCaiu()       // o que já chegou toca até o fim
+          })
+        } catch { if (vez && vale) desiste(qual) }
+      }
+    })
+    return () => { vale = false; untrack(() => { fluxo?.fechar(); fluxo = null }) }
+  })
+  const fonteVideo = $derived(fonte === FLUXO || fonte === PRONTO ? fluxo?.src ?? null : fonte ? arquivo(fonte) : null)
+  const soPronto = $derived(fonte === PRONTO || (!!fonte && fonte === pronto && fonte !== clipe.proxy && fonte !== original))
+  // o vídeo pronto começa no corte: o tempo dele + o começo do corte = o tempo no original
+  const desvio = $derived(!soPronto ? 0 : clipe.saidas_ini?.[0] ?? (marcado ? trechos[0][0] : autoOk ? clipe.corte_auto.in_ms : 0))
+  let desenhou = $state(false)
+  let formaPronto = $state(0)
+  function carregou() {
+    formaPronto = video.videoWidth / video.videoHeight
+    if (soPronto && pos < desvio) pos = desvio
+    video.currentTime = Math.max(0, pos - desvio) / 1000
+    desenhar()
+    if (querTocar) { querTocar = false; tocar() }
+  }
   const faltaPreparar = $derived(clipe.corte_auto == null || !clipe.proxy)
   $effect(() => {
     if (faltaPreparar)
@@ -61,19 +129,39 @@
   // ---- dados da prévia: recarrega quando a estabilização do clipe muda
   const assinaturaEstab = $derived(JSON.stringify(clipe.ajustes?.estab || {}))
   $effect(() => {
-    assinaturaEstab
-    const id = clipe.id
+    assinaturaEstab; deNovo
+    const id = idClipe
     esquecerExato()
     carregando = true
-    get('previa/dados', { id }).then((d) => {
-      if (id !== clipe.id) return
-      dados = d
-      gl?.lente(d.lente)
+    erroDados = ''
+    const meu = ++pedidoDados
+    completos = null
+    const vale = () => meu === pedidoDados
+    get('previa/dados', { id, rapido: 1 }).then((d) => {
+      if (!vale()) return
+      usarDados(d)
       carregando = false
-      desenhar()
       untrack(pedirExato)
-    }).catch((e) => { erro = e.message; carregando = false })
+      // abriu com a versão rápida do caminho: a completa (a mesma da exportação) entra em seguida
+      if (d.rapido) get('previa/dados', { id }).then((c) => { if (vale()) { completos = c; if (!tocando) usarDados(c) } }).catch(() => {})
+    }).catch((e) => { if (vale()) { erroDados = e.message; carregando = false } })
   })
+  let pedidoDados = 0, completos = null
+  function usarDados(d) {
+    completos = null
+    dados = d
+    gl?.lente(d.lente)
+    desenhar()
+  }
+  // tocando, a troca espera um quadro em que os dois caminhos coincidem: não dá tranco
+  function trocarSemTranco() {
+    const a = quadroEm(tempoMostrado()), b = completos.quadros[Math.min(completos.quadros.length - 1, quadroN(tempoMostrado()))]
+    if (!a || !b) return
+    const giro = 2 * Math.acos(Math.min(1, Math.abs(a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4])))
+    if (giro < 0.004 && Math.abs(a[5] / b[5] - 1) < 0.01) usarDados(completos)
+  }
+  // com imagem na tela (o caminho de antes da troca, ou o vídeo pronto que já vem) basta o aviso no canto
+  $effect(() => { erro = erroDados && !dados && !pronto ? erroDados : semWebgl })
   // ---- cor: LUT novo a cada ajuste (rápido; ~0,1 s no núcleo)
   const assinaturaCor = $derived(JSON.stringify(clipe.ajustes?.cor || {}))
   let lutPedido = 0
@@ -81,7 +169,7 @@
     assinaturaCor
     const n = ++lutPedido
     if (!corAtiva) { desenhar(); return }
-    get('previa/lut', { id: clipe.id, p: JSON.stringify(clipe.ajustes.cor) }).then((l) => {
+    get('previa/lut', { id: idClipe, p: assinaturaCor }).then((l) => {
       if (n !== lutPedido) return
       gl?.lut(l)
       desenhar()
@@ -93,9 +181,10 @@
     get('previa/lut', { id: clipe.id, p: JSON.stringify(params), n: 17 }).then((l) => { if (n === lutPedido) { gl?.lut(l); desenhar(true) } })
   }
 
+  let semWebgl = $state('')
   $effect(() => {
     if (!canvas || gl) return
-    try { gl = new Previa(canvas) } catch (e) { erro = 'Este computador não tem WebGL2: ' + e.message }
+    try { gl = new Previa(canvas) } catch (e) { semWebgl = 'Este computador não tem WebGL2: ' + e.message }
   })
 
   const quadroN = (ms) => Math.max(0, Math.round((ms / 1000) * fps))
@@ -108,12 +197,14 @@
   // quadro, senão a prévia treme um quadro para lá e para cá enquanto arrasta
   let tQuadro = null
   const temRVFC = typeof HTMLVideoElement !== 'undefined' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype
-  const tempoMostrado = () => (video?.videoWidth ? (tQuadro ?? video.currentTime) * 1000 : pos)
+  const tempoMostrado = () => (video?.videoWidth ? (tQuadro ?? video.currentTime) * 1000 + desvio : pos)
   function vigiarQuadros(v) {
     if (!temRVFC || !v) return
     const cb = (_agora, meta) => {
       if (v !== video) return
       tQuadro = meta.mediaTime
+      fluxo?.ir(meta.mediaTime)
+      if (completos && tocando) trocarSemTranco()
       if (tocando) { mexendo(); aoVivo() }
       else desenhar(true)
       v.requestVideoFrameCallback(cb)
@@ -187,6 +278,16 @@
     })
   }
 
+  // o quadro que está no <video>, estabilizado na hora (ou como está, se já é o vídeo pronto)
+  function quadroDoVideo(t) {
+    const q = soPronto ? null : quadroEm(t)
+    const ok = gl?.desenhar({
+      img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
+      saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva && !soPronto,
+    })
+    if (ok) desenhou = true
+    return ok
+  }
   let pedidoDesenho = false
   function desenhar(forcar = false) {
     if (!gl || tocando) return
@@ -207,11 +308,7 @@
         gl.desenhar({ img: exato.bmp, modo: 1, cor: corAtiva })
         return
       }
-      const q = quadroEm(t)
-      gl.desenhar({
-        img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
-        saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva,
-      })
+      quadroDoVideo(t)
     }
     requestAnimationFrame(vai(corpo))
     setTimeout(vai(corpo), 20)
@@ -220,21 +317,18 @@
   // desenha já (sem esperar o próximo quadro de tela) — usado pelos testes de fidelidade
   window.gfaExato = (ms, largura) => get('previa/exato', { id: clipe.id, ms, largura })   // só testes
   window.gfaQuadro = () => tempoMostrado()
-  window.gfaDesenharAgora = () => {
-    const q = quadroEm(tempoMostrado())
-    return gl?.desenhar({ img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
-      saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva })
-  }
+  window.gfaDesenharAgora = () => quadroDoVideo(tempoMostrado())
 
   // ---- ir para um ponto
   let alvoBusca = null
-  // avisa o núcleo que a prévia está em uso: o vídeo leve (que lê o mesmo original) pausa uns segundos
+  // avisa o núcleo que a prévia está em uso: as contas de fundo deixam o processador para a tela e, tocando o
+  // original, o vídeo leve (que lê o mesmo arquivo) pausa uns segundos
   let ultimoAviso = 0
   function mexendo() {
     const agora = performance.now()
-    if (agora - ultimoAviso < 1500 || clipe.proxy) return
+    if (agora - ultimoAviso < 1500) return
     ultimoAviso = agora
-    get('previa/mexendo').catch(() => {})
+    get(`previa/mexendo${fonte === original ? '?original=1' : ''}`).catch(() => {})
   }
   function buscarNoVideo(seg) {
     if (!video) return
@@ -252,7 +346,7 @@
     hsp = null
     pos = Math.max(0, Math.min(dur, ms))
     if (tocando) { parar(); }
-    buscarNoVideo(pos / 1000)
+    buscarNoVideo(Math.max(0, pos - desvio) / 1000)
   }
 
   // ---- tocar
@@ -266,27 +360,21 @@
     setTimeout(vai, 34)
   }
   // tocar: o vídeo leve toca e a placa de vídeo estabiliza cada quadro na hora (nada é renderizado)
-  function aoVivo() {
-    const t = tempoMostrado()
-    const q = quadroEm(t)
-    gl?.desenhar({
-      img: video, modo: antes || !q ? 2 : 0, q: q ? q.slice(1, 5) : undefined, fov: q ? q[5] : 1,
-      saida: dados?.saida, fonte: dados?.fonte, cor: corAtiva,
-    })
-  }
+  const aoVivo = () => quadroDoVideo(tempoMostrado())
   async function tocar() {
     if (tocando) return parar()
-    if (!video?.videoWidth) return
+    if (!video?.videoWidth) { querTocar = !querTocar; return }
     clearTimeout(timerExato); pedidoExato++; buscandoExato = false
     hsp = null
     if (pos >= outMs - 50) pos = inMs
     tocando = true
+    if (fluxo) fluxo.tocando = true
     mexendo()
-    video.currentTime = pos / 1000
+    video.currentTime = Math.max(0, pos - desvio) / 1000
     try { await video.play() } catch { tocando = false; return }
     const passo = () => {
       if (!tocando) return
-      pos = video.currentTime * 1000
+      pos = video.currentTime * 1000 + desvio
       if (!temRVFC) aoVivo()
       if (video.ended || pos >= outMs) return parar()
       agendar(passo)
@@ -341,6 +429,8 @@
   }
   function parar() {
     tocando = false
+    if (completos) usarDados(completos)
+    if (fluxo) fluxo.tocando = false
     preparando = false
     cancelAnimationFrame(raf)
     if (video && !video.paused) video.pause()
@@ -349,7 +439,7 @@
       sessao.buffer.forEach((b) => b.bmp.close?.())
       sessao = null
     }
-    if (video) video.currentTime = pos / 1000   // volta para a prévia parada no mesmo ponto
+    if (video) video.currentTime = Math.max(0, pos - desvio) / 1000   // volta para a prévia parada no mesmo ponto
     pedirExato()
   }
   onDestroy(() => parar())
@@ -465,19 +555,24 @@
 <svelte:window onkeydown={tecla} onresize={() => desenhar()} />
 
 <div class="visor" data-zona="visor" style:--r={razao}>
+  {#if clipe.miniatura && !desenhou}<img class="capa" src={arquivo(clipe.miniatura)} alt="" />{/if}
   <canvas bind:this={canvas}></canvas>
   {#if fonteVideo}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video bind:this={video} src={fonteVideo} muted playsinline preload="auto"
-      onloadeddata={() => { video.currentTime = pos / 1000; desenhar() }} onseeked={buscou}
-      onerror={() => { if (!clipe.proxy) originalFalhou = clipe.id }}></video>
+      onloadedmetadata={() => { if (fluxo) video.currentTime = Math.max(0, pos - desvio) / 1000 }} onseeking={() => fluxo?.ir(video.currentTime)}
+      onloadeddata={carregou} onseeked={buscou} onwaiting={fonteCaiu} onerror={() => { if (fonte) desiste(fonte) }}></video>
   {/if}
   {#if erro}
     <!-- o erro fica sozinho no meio: sem o aviso de carregando por cima -->
+  {:else if !melhor}
+    <div class="aviso canto"><span>O original está num cartão que não está conectado. Conecte de novo para ver a prévia.</span></div>
   {:else if !fonteVideo}
-    <div class="aviso"><Helice tam={34} /><span>Preparando o vídeo leve para a prévia…</span></div>
-  {:else if !clipe.proxy}
-    <div class="aviso canto"><Helice tam={18} /><span>Mostrando o original · preparando o vídeo leve para a agulha correr mais lisa…</span></div>
+    <div class="aviso tarde"><Helice tam={34} /><span>Abrindo o vídeo…</span></div>
+  {:else if soPronto}
+    <div class="aviso canto"><span>{erroDados ? 'Este é o vídeo já pronto. Para ver os ajustes novos, conecte o cartão uma vez.' : 'Vídeo já estabilizado.'}</span></div>
+  {:else if erroDados}
+    <div class="aviso canto"><span>Ainda com os ajustes de antes. Para ver os novos, conecte o cartão uma vez.</span></div>
   {:else if carregando || preparando}
     <div class="aviso canto"><Helice tam={18} /><span>{preparando ? 'Gyroflow preparando…' : 'Lendo o giro…'}</span></div>
   {/if}
@@ -494,7 +589,7 @@
   {/if}
   <div class="selo" class:exato={exatoAqui || !!hsp}>
     {#if hsp || (!antes && !tocando && exatoAqui)}<i class="pt"></i>{:else if buscandoExato && !antes && !tocando}<i class="pt gira"></i>{/if}
-    {hsp ? `HyperSmooth Pro (GoPro Player) · ${tempo(hsp.ini / 1000)}–${tempo(hsp.fim / 1000)}` : antes ? 'Original' : ehHsp ? 'Prévia aproximada do HyperSmooth Pro' : 'Prévia ao vivo'}{corAtiva ? ' · com cor' : ''}
+    {hsp ? `HyperSmooth Pro (GoPro Player) · ${tempo(hsp.ini / 1000)}–${tempo(hsp.fim / 1000)}` : soPronto ? 'Estabilizado' : antes ? 'Original' : erroDados ? 'Ajustes de antes' : ehHsp ? 'Prévia aproximada do HyperSmooth Pro' : 'Prévia ao vivo'}{corAtiva && !soPronto ? ' · com cor' : ''}
   </div>
 </div>
 
@@ -520,7 +615,7 @@
   <button class="mini mais" onclick={novoCorte} disabled={!dur} title="Novo corte começando na agulha (N). Cada corte sai num arquivo.">
     <Icone nome="mais" tam={13} /> Corte
   </button>
-  <button class="mini" class:on={antes} onclick={() => { antes = !antes; desenhar(); pedirExato() }} title="Ver o original">Antes</button>
+  <button class="mini" class:on={antes} disabled={soPronto} onclick={() => { antes = !antes; desenhar(); pedirExato() }} title="Ver o original">Antes</button>
   {#if ehHsp && false}<!-- desligado: renderizava pelo GoPro Player, e a prévia é só ao vivo -->
     <button class="mini" class:on={!!hsp} onclick={previaHsp} disabled={fazendoHsp}
       title="O próprio GoPro Player estabiliza 4 s a partir da agulha (o Player aparece na frente uns segundos)">
@@ -553,6 +648,11 @@
     transition: width 320ms var(--suave); border-radius: var(--r3); background: #000; overflow: hidden; border: 1px solid var(--linha); }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   video:not(.hsp) { display: none; }
+  /* enquanto o vídeo abre (só aparece se demorar): a miniatura no lugar da tela preta */
+  .capa { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; animation: capa 200ms 150ms ease-out forwards; }
+  .tarde { opacity: 0; animation: tarde 200ms 900ms ease-out forwards; }   /* abriu logo: nem aparece */
+  @keyframes tarde { to { opacity: 1; } }
+  @keyframes capa { to { opacity: .55; } }
   .aviso { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }
   .aviso.canto { inset: auto 12px 12px auto; flex-direction: row; background: rgba(0, 0, 0, .65); backdrop-filter: blur(8px); padding: 6px 12px; border-radius: 99px; font-size: 12px; }
   .aviso.erro { color: var(--erro); padding: 0 24px; text-align: center; }
@@ -609,6 +709,7 @@
   .agulha { position: absolute; top: 2px; bottom: 2px; width: 2px; margin-left: -1px; background: var(--aviso); border-radius: 1px; pointer-events: none;
     box-shadow: 0 0 8px rgba(251, 191, 36, .6); }
   .mini { height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--linha2); background: var(--surf2); color: var(--muted); font-weight: 650; font-size: 12px; }
+  .mini:disabled { opacity: .4; }
   .mini.on { background: var(--surf3); color: var(--texto); }
   .legenda { font-size: 12px; margin-top: 6px; }
   .link { background: none; border: none; color: var(--ciano); padding: 0; font-weight: 600; }

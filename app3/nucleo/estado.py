@@ -45,7 +45,7 @@ PREFS_PADRAO = {
     "auto_iniciar": True,        # cartão plugado: começa sozinho depois de alguns segundos
     "segundos_auto": 10,
     "ejetar_auto": True,         # modo automático: ejeta o cartão quando a cópia (ou a estabilização direta) termina
-    "entregar_no_cartao": False, # modo automático: no fim, copia os estabilizados para a raiz do cartão (e só então ejeta)
+    "entregar_no_cartao": False, # automático e direto do cartão: no fim, copia os estabilizados para a raiz dele (e só então ejeta)
     "guardar_brutos": True,      # copia os brutos para <Projeto>/BRUTOS (dá para refazer sem o cartão)
     "codec": "H.265/HEVC",
     "bitrate_mbps": None,        # bitrate do vídeo exportado em Mbps; None = o mesmo do original
@@ -437,8 +437,8 @@ class Estado:
                 return
             ant = c.get("progresso") or {}
             c["progresso"] = {"etapa": etapa, "pct": round(pct, 1), "eta": round(eta)}
-            # no máximo ~4 avisos por segundo por clipe (a interface anima entre eles)
-            if ant.get("etapa") == etapa and pct < 100 and agora - c.get("_ultimo_aviso", 0) < 0.25:
+            # um aviso por segundo por clipe: cada um redesenha a tela, e a placa de vídeo é da exportação
+            if ant.get("etapa") == etapa and pct < 100 and agora - c.get("_ultimo_aviso", 0) < 1:
                 return
             c["_ultimo_aviso"] = agora
         eventos.emitir("progresso", {"id": cid, "etapa": etapa, "pct": round(pct, 1), "eta": round(eta)})

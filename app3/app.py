@@ -142,6 +142,7 @@ def main():
     janela.ESTADO["ocupado"] = lambda: bool(nucleo.cartoes and nucleo.cartoes.copiando()) or any(
         c.get("estado") in ativos for c in nucleo.estado.foto()["clipes"])
     janela.ESTADO["ao_sair"] = P.encerrar_filhos
+    nucleo.atualizacao.sair = janela.sair_para_atualizar
     janela.abrir(srv.url)
 
 

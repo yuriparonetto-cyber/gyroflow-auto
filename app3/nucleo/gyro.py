@@ -16,6 +16,15 @@ from .base import CACHE, log
 from .midia import tamanho_saida, taxa_mbps
 
 _EXE = {"caminho": None, "usado": None}
+NUCLEOS_TOCANDO = 3   # com todos, trocar de motor no meio da reprodução derrubava quadros; com 3 leva só +0,5 s
+tela_tocando_ate = 0.0   # (time.monotonic) o visor avisa enquanto a prévia toca
+
+
+def _com_calma():
+    """As perguntas ao Gyroflow (giro, lente) feitas enquanto a prévia toca deixam o processador para a tela."""
+    if time.monotonic() >= tela_tocando_ate:
+        return {}
+    return {"env": dict(os.environ, RAYON_NUM_THREADS=str(NUCLEOS_TOCANDO))}
 
 
 def gyroflow(preferido=""):
@@ -208,7 +217,7 @@ def giro(exe, src_no_alcance: Path, p=None, estabilizado=True, timeout=300, acel
     cmd += ["--export-metadata", f"3:{saida}", "--export-metadata-fields", CAMPOS_GIRO % ("true" if acelerometro else "false", v, v),
             "-f"]   # -f: o que sobrou de uma estabilização interrompida não barra a leitura (file_exists)
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=timeout, **P.escondido())
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, **_com_calma(), **P.escondido())
         if not saida.exists():
             raise RuntimeError("o Gyroflow não devolveu o giro deste vídeo"
                                + (f" ({r.stderr.decode(errors='ignore').strip().splitlines()[-1][:160]})" if r.stderr.strip() else ""))
@@ -224,7 +233,7 @@ def giro_bruto(exe, src_no_alcance: Path, timeout=600):
     campos = '{"original": {"gyroscope": false, "accelerometer": false, "quaternion": true}, "stabilized": {}, "zooming": {}}'
     try:
         subprocess.run([exe, str(src_no_alcance), "--export-metadata", f"2:{saida}", "--export-metadata-fields", campos, "-f"],
-                       capture_output=True, timeout=timeout, **P.escondido())
+                       capture_output=True, timeout=timeout, **_com_calma(), **P.escondido())
         if not saida.exists():
             return None
         d = json.loads(saida.read_text(encoding="utf-8"))
@@ -279,7 +288,7 @@ def projeto_lente(exe, src_no_alcance: Path, p: dict, timeout=300):
     limpar = not _dentro(src_no_alcance) and not _selo(src_no_alcance)   # lendo do cartão: não deixa rastro nele
     try:
         subprocess.run([exe, str(src_no_alcance), "--preset", json.dumps(q), "--export-project", "1", "-f"],
-                       capture_output=True, timeout=timeout, **P.escondido())
+                       capture_output=True, timeout=timeout, **_com_calma(), **P.escondido())
         return PV.carregar_projeto(proj if proj.exists() or not ao_lado.exists() else ao_lado)
     finally:
         proj.unlink(missing_ok=True)

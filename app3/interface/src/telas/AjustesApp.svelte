@@ -1,5 +1,5 @@
 <script>
-  import { app, toast } from '../lib/estado.svelte.js'
+  import { app, atualizar, toast } from '../lib/estado.svelte.js'
   import { onMount } from 'svelte'
   import { get, post, nativo } from '../lib/api.js'
   import Toggle from '../comp/Toggle.svelte'
@@ -10,6 +10,15 @@
   // o Gyroflow pode ter sido trocado com o app aberto: confere de novo ao abrir esta tela
   onMount(() => { get('foto').then((f) => { if (f.gyro) app.gyro = f.gyro }).catch(() => {}) })
   const salvar = (prefs) => post('prefs', { prefs }).then(() => toast('Salvo.', 'ok', null, 2))
+  let procurando = $state(false)
+  async function procurar() {
+    procurando = true
+    try {
+      const r = await post('atualizacao/procurar', { pediu: true })
+      app.versaoDepois = null
+      if (!r.v) toast('Você está na versão mais nova.', 'ok')
+    } catch (e) { toast(e.message, 'aviso') } finally { procurando = false }
+  }
   async function escolher(chave, titulo) {
     const n = nativo()
     if (!n) return toast('Disponível na janela do app.', 'info')
@@ -45,12 +54,22 @@
       <Toggle ligado={app.prefs.auto_iniciar} onchange={(v) => salvar({ auto_iniciar: v })} />
     </div>
     <div class="item">
-      <div><b>Copiar os estabilizados para o cartão (modo automático)</b><div class="muted">Quando todos ficam prontos, copia os vídeos exportados para a raiz do cartão. Não apaga nem substitui outros arquivos do cartão; se não couber, o app avisa. Deixe o cartão conectado até o fim, mesmo copiando os originais para o projeto.</div></div>
-      <Toggle ligado={!!app.prefs.entregar_no_cartao} onchange={(v) => salvar({ entregar_no_cartao: v })} />
+      <div><b>Copiar os estabilizados para o cartão (modo automático)</b><div class="muted">{app.prefs.guardar_brutos
+        ? 'Só funciona em “Direto do cartão”. Copiando para o projeto, o cartão sai assim que a cópia termina.'
+        : 'Quando todos ficam prontos, copia os vídeos exportados para a raiz do cartão. Não apaga nem substitui outros arquivos do cartão; se não couber, o app avisa.'}</div></div>
+      <Toggle ligado={!app.prefs.guardar_brutos && !!app.prefs.entregar_no_cartao} desativado={!!app.prefs.guardar_brutos} onchange={(v) => salvar({ entregar_no_cartao: v })} />
     </div>
     <div class="item">
-      <div><b>Ejetar o cartão sozinho (modo automático)</b><div class="muted">Copiando para o projeto, ejeta assim que a cópia termina. Direto do cartão, ejeta depois de estabilizar todos. Com a cópia dos estabilizados ligada, ejeta depois dela. Se algum vídeo der erro ou outro programa estiver usando o cartão, ele continua conectado e o app avisa.</div></div>
+      <div><b>Ejetar o cartão sozinho (modo automático)</b><div class="muted">Copiando para o projeto, ejeta assim que a cópia termina. Direto do cartão, ejeta depois de estabilizar todos (e de copiar os estabilizados para ele, se estiver ligado). Se algum vídeo der erro ou outro programa estiver usando o cartão, ele continua conectado e o app avisa.</div></div>
       <Toggle ligado={app.prefs.ejetar_auto !== false} onchange={(v) => salvar({ ejetar_auto: v })} />
+    </div>
+  </section>
+  <div class="caps grupo">Versão</div>
+  <section>
+    <div class="item">
+      <div><b>FlowFPV {app.versao}</b><div class="muted">{app.atualizacao ? `A versão ${app.atualizacao.v} já saiu. O app baixa, instala e abre de novo sozinho.` : 'O app procura versão nova ao abrir e avisa no alto da janela.'}</div></div>
+      {#if app.atualizacao}<Botao tipo="primario" onclick={atualizar} desativado={!['nova', 'erro'].includes(app.atualizacao.fase)}>Atualizar agora</Botao>
+      {:else}<Botao onclick={procurar} desativado={procurando}>{procurando ? 'Procurando…' : 'Procurar atualização'}</Botao>{/if}
     </div>
   </section>
   </div>
