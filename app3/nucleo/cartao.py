@@ -8,8 +8,8 @@ from . import gyro as G
 from . import plataforma as P
 from .base import eventos, log
 from .estado import ESTADOS_ATIVOS
-from .midia import (RE_DJI, RE_GOPRO, camera_do_nome, chave_arquivo, copiar, entregar, ler_info, no_volume,
-                    nome_livre)
+from .midia import (RE_DJI, RE_GOPRO, camera_do_nome, chave_arquivo, copiar, entregar, ja_estabilizado, ler_info,
+                    no_volume, nome_livre)
 
 SAIU = "ele saiu no meio da cópia; quando voltar, eu termino"
 TENTATIVAS_EJETAR = 6     # o sistema às vezes segura o cartão por alguns segundos (Spotlight, antivírus, GoPro Player)
@@ -33,6 +33,12 @@ def achar_videos(pasta: Path):
         except OSError:
             continue
     return out
+
+
+def videos_do_cartao(vol: Path):
+    """O que o app pega sozinho de um cartão: tudo, menos os vídeos de drone DJI comum, que já saem estabilizados
+    da câmera. (Os que a pessoa escolhe à mão entram sempre: ver importar_arquivos.)"""
+    return [f for f in achar_videos(vol) if not ja_estabilizado(f)]
 
 
 def agrupar(arquivos, prefs, info_de=ler_info):
@@ -128,20 +134,22 @@ class Cartoes:
 
     def situacao(self, vid):
         """Lista atualizada do cartão que está na tela (os vídeos podem ter terminado depois que ele entrou)."""
-        return {"arquivos": self.lista(achar_videos(Path(vid)))}
+        return {"arquivos": self.lista(videos_do_cartao(Path(vid)))}
 
     def _novo(self, vol: Path):
         self._liberados.clear()
         abrindo = time.time() - self._ligou < 5      # já estava plugado quando o app abriu
         try:
-            arquivos = achar_videos(vol)
+            todos = achar_videos(vol)
+            arquivos = [f for f in todos if not ja_estabilizado(f)]
             novos = [f for f in arquivos if chave_arquivo(f) not in self.estado.vistos]
             lista = self.lista(arquivos)
         except OSError:
             return
-        self._retomar(str(vol), arquivos)
+        self._retomar(str(vol), todos)      # todos: um vídeo de drone que já estava no app termina o que faltou
+        fora = len(todos) - len(arquivos)
         conta = lambda s: sum(x["situacao"] == s for x in lista)
-        cams = sorted({camera_do_nome(f.name) for f in arquivos}) or ["?"]
+        cams = sorted({camera_do_nome(f.name) for f in arquivos or todos}) or ["?"]
         aviso = {"id": str(vol), "nome": P.volume_label(vol), "camera": " + ".join(cams),
                  "total": len(arquivos), "novos": len(novos), "feitos": conta("feito"),
                  "faltam": conta("no_app") + conta("excluido"), "arquivos": lista,
@@ -149,7 +157,8 @@ class Cartoes:
                  "projeto": self.estado.projeto(self.estado.ativo)}
         log(f"Cartão {aviso['nome']} ({aviso['camera']}): {len(arquivos)} vídeos, {len(novos)} novos, "
             f"{aviso['feitos']} já estabilizados"
-            + (f", {aviso['faltam']} já vistos e ainda não estabilizados." if aviso["faltam"] else "."))
+            + (f", {aviso['faltam']} já vistos e ainda não estabilizados." if aviso["faltam"] else ".")
+            + (f" Deixei de fora {fora} de drone comum: já saem estabilizados da câmera." if fora else ""))
         auto = bool(novos and self.automatico() and self.estado.prefs.get("auto_iniciar"))
         seg = float(self.estado.prefs.get("segundos_auto", 10))
         espera = seg + (4 if abrindo else 0)         # a contagem espera a animação de abertura
@@ -172,7 +181,8 @@ class Cartoes:
                 self._timers[aviso["id"]] = t
             t.start()
         if auto:
-            P.notify(P.NOME_APP, f"{len(novos)} vídeo(s) novo(s) no cartão: começo a estabilizar em {espera:.0f} segundos.")
+            P.notify(P.NOME_APP, f"{len(novos)} vídeo(s) novo(s) no cartão: começo a estabilizar em {espera:.0f} segundos."
+                     + (f" Deixei de fora {fora} de drone comum: sem cópia no computador, só no cartão." if fora else ""))
             t = threading.Timer(espera, self.importar, args=(aviso["id"],))
             t.daemon = True
             with self._lock:
@@ -608,7 +618,7 @@ class Cartoes:
         if t:
             t.cancel()
         eventos.emitir("cartao_importando", {"id": vid})
-        r = self._refazer_ou_importar(achar_videos(Path(vid)), None, True, True, cartao=vid)
+        r = self._refazer_ou_importar(videos_do_cartao(Path(vid)), None, True, True, cartao=vid)
         log(f"Refazendo o cartão: {len(r['existentes'])} vídeo(s) de volta na fila, {r['novos']} entrando de novo.")
         return r
 
@@ -666,7 +676,7 @@ class Cartoes:
     def _importar(self, origem, nome_projeto, copiar_brutos, iniciar=True, forcar=False, cartao=None):
         ejecao = self._a_ejetar.get(cartao) if cartao else None      # o registro desta leva (None: não veio de cartão)
         try:
-            arquivos = achar_videos(origem) if isinstance(origem, Path) else origem
+            arquivos = videos_do_cartao(origem) if isinstance(origem, Path) else origem
             novos = arquivos if forcar else [f for f in arquivos if chave_arquivo(f) not in self.estado.vistos]
             if not novos:
                 log("Nada novo: esses vídeos já estão no app.")

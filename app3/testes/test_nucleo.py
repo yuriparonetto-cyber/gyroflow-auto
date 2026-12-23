@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1003,6 +1004,198 @@ class TestePreviaNaHora(unittest.TestCase):
         estado.mudar(cid, miniatura=str(mini), proxy=str(VI.PASTA / f"{k}.mp4"))
         excluir.clipes(estado, Fila(estado, renderizar=RenderFalso()), [cid])
         self.assertEqual([x.name for x in VI.PASTA.glob(f"{k}*")], [])
+
+
+def caixa_mp4(tipo, corpo):
+    return struct.pack(">I4s", 8 + len(corpo), tipo) + corpo
+
+
+def video_dji(modelo, comeco=False, largo=False):
+    """MP4 no formato da DJI: vídeo, som e, com modelo, a faixa djmd (o modelo só na primeira amostra). As imagens levam
+    dentro o nome de outro modelo: quem procurasse no arquivo inteiro leria errado. comeco: moov na frente; largo:
+    endereços e mdat de 64 bits."""
+    outro = b"dvtm_AVATA2.proto" if modelo and "ini" in modelo else b"dvtm_Mini4_Pro.proto"
+    video = b"\xab" * 700 + outro + b"\xab" * 700
+    meta = b"\x0a\x1e\x0a\x14dvtm_" + modelo.encode() + b".proto\x12\x0502.00" if modelo else b""
+    dados = video + meta + outro
+
+    def faixa(cod, a, b, ta, tb):
+        so = caixa_mp4(b"co64", struct.pack(">IIQQ", 0, 2, a, b)) if largo else caixa_mp4(b"stco", struct.pack(">IIII", 0, 2, a, b))
+        stbl = caixa_mp4(b"stsd", struct.pack(">II", 0, 1) + caixa_mp4(cod, bytes(8))) \
+            + caixa_mp4(b"stsc", struct.pack(">5I", 0, 1, 1, 1, 1)) + caixa_mp4(b"stsz", struct.pack(">5I", 0, 0, 2, ta, tb)) + so
+        return caixa_mp4(b"trak", caixa_mp4(b"tkhd", bytes(84)) + caixa_mp4(b"mdia", caixa_mp4(b"mdhd", bytes(24))
+                         + caixa_mp4(b"minf", caixa_mp4(b"nmhd", bytes(4)) + caixa_mp4(b"stbl", stbl))))
+
+    def moov(base):
+        d = base + len(video)
+        return caixa_mp4(b"moov", caixa_mp4(b"mvhd", bytes(100)) + faixa(b"hvc1", base, base + 700, 700, 700)
+                         + faixa(b"mp4a", base, base + 700, 10, 10)
+                         + (faixa(b"djmd", d, d + len(meta), len(meta), len(outro)) if modelo else b""))
+    ftyp = caixa_mp4(b"ftyp", b"isom\0\0\x02\0")
+    mdat = struct.pack(">I4sQ", 1, b"mdat", 16 + len(dados)) + dados if largo else caixa_mp4(b"mdat", dados)
+    antes = len(ftyp) + len(mdat) - len(dados)
+    m = moov(antes + (len(moov(0)) if comeco else 0))
+    return ftyp + (m + mdat if comeco else mdat + m)
+
+
+class TesteDroneComum(unittest.TestCase):
+    """Drone DJI comum já sai estabilizado da câmera: o app não pega sozinho do cartão. Na dúvida, o vídeo entra.
+    As listas de modelos são as mesmas dos testes do Transfera (flowfpv.rs)."""
+    COMUM = ["Air3", "Air3s", "Mavic4", "Mini4_Pro", "Mini5Pro", "Lito_X1", "wm260", "wm261", "wm265e", "wa345e", "PP-101",
+             "pm320", "Flip", "dji_flip", "Mini3", "AIR_2S", "Air4", "mavic_air2", "wm265t", "pm430", "wa341", "PP-102"]
+    ENTRA = ["AVATA2", "wm169", "NEO2", "dji_neo", "ac203", "ac204", "ac206", "eagle4_wa530", "modelo-novo", "O3", "O4_Pro",
+             "O4AirUnit", "Air_Unit_O4", "AirUnit", "dji_air_unit", "Avata", "AVATA360", "Neo", "wm1695", "wa530", "ac205",
+             "oq101", "oq102", "w"]
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="gfa3_drone_", dir=TMP))
+        self.dcim = self.base / "CARTAO" / "DCIM"
+        self.n = 0
+
+    def por(self, modelo, pasta="DJI_001", nome=None, **k):
+        self.n += 1
+        f = self.dcim / pasta / (nome or f"DJI_20261205100000_{self.n:04d}_D.MP4")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(video_dji(modelo, **k))
+        return f
+
+    def gopro(self):
+        (self.dcim / "100GOPRO").mkdir(parents=True, exist_ok=True)
+        return video_teste(self.dcim / "100GOPRO" / "GX010001.MP4")
+
+    def cartoes(self, **prefs):
+        """Sem o vigia de volumes: o cartão é uma pasta comum, longe de /Volumes."""
+        from nucleo.cartao import Cartoes
+        self.estado = Estado(self.base / "estado.json")
+        self.estado.ajustar_prefs({"pasta_destino": str(self.base / "saida"), "auto_iniciar": False, **prefs})
+        car = object.__new__(Cartoes)
+        car.estado, car.fila, car._ligou = self.estado, Fila(self.estado, renderizar=RenderFalso()), 0
+        car.pendentes, car._timers, car._lock, car._reservados = {}, {}, threading.Lock(), set()
+        car._a_ejetar, car._levas, car._liberados, car._cameras, car.vistos = {}, {}, {}, {}, set()
+        car._entregas, car._sinais, car._lock_sinais = [], [], threading.Lock()
+        return car
+
+    def aviso(self, car):
+        car._novo(self.dcim.parent)
+        return car.pendentes[str(self.dcim.parent)]
+
+    def test_reconhece_so_o_drone_comum(self):
+        from nucleo.midia import ja_estabilizado, modelo_dji
+        for modelos, fora in ((self.COMUM, True), (self.ENTRA, False)):
+            for m in modelos:
+                for comeco in (False, True):
+                    for largo in (False, True):
+                        with self.subTest(m, comeco=comeco, largo=largo):
+                            f = self.por(m, comeco=comeco, largo=largo)
+                            self.assertEqual(modelo_dji(f), m)
+                            self.assertEqual(ja_estabilizado(f), fora)
+
+    def test_na_duvida_entra(self):
+        from nucleo.midia import ja_estabilizado
+        self.assertFalse(ja_estabilizado(self.por(None)))                 # DJI sem a faixa de dados
+        self.assertFalse(ja_estabilizado(self.por("Mini4_Pro", nome="GX010009.MP4")))    # GoPro nem é aberta
+        self.assertFalse(ja_estabilizado(self.dcim / "DJI_20261205100000_9999_D.MP4"))   # sumiu
+        f = self.por(None)
+        for lixo in (b"", bytes(4096), b"\xff" * 4096, b"dvtm_Mini4_Pro.proto", caixa_mp4(b"free", b"") * 50_000,
+                     caixa_mp4(b"moov", caixa_mp4(b"free", b"") * 50_000), video_dji("a" * 41), video_dji("Mini4 Pro")):
+            f.write_bytes(lixo)
+            self.assertFalse(ja_estabilizado(f))
+        inteiro = video_dji("Mini4_Pro")
+        for n in range(0, len(inteiro), 7):                                # cópia cortada no meio
+            f.write_bytes(inteiro[:n])
+            self.assertFalse(ja_estabilizado(f), n)
+
+    def test_fpv_estragado_nunca_vira_drone_comum(self):
+        from nucleo.midia import ja_estabilizado
+        f = self.por("AVATA2", comeco=True)
+        bom = f.read_bytes()
+        for i in range(bom.index(b"mdat")):                                # cada byte dos índices, um por vez
+            for v in (0, 8, 0xff):
+                f.write_bytes(bom[:i] + bytes([v]) + bom[i + 1:])
+                self.assertFalse(ja_estabilizado(f), (i, v))
+
+    def test_video_enorme_le_quase_nada(self):
+        from nucleo import casca as CA
+        f = self.por("Air3s", largo=True)
+        b = f.read_bytes()
+        i, buraco = b.index(b"mdat") - 4, 40 << 30
+        with open(f, "wb") as s:                                           # 40 GB no papel, quase nada no disco
+            s.write(b[:i] + struct.pack(">I4sQ", 1, b"free", buraco))
+            s.seek(i + buraco)
+            corpo = bytearray(b[i:])
+            for k in range(len(corpo) - 4):
+                if corpo[k:k + 4] == b"co64":                              # os endereços andam junto
+                    a1, a2 = struct.unpack(">QQ", corpo[k + 12:k + 28])
+                    corpo[k + 12:k + 28] = struct.pack(">QQ", a1 + buraco, a2 + buraco)
+            s.write(corpo)
+        lidos, original = [], CA._Trechos.__getitem__
+        CA._Trechos.__getitem__ = lambda s, p: (lidos.append(p.stop - p.start), original(s, p))[1]
+        try:
+            self.assertEqual(CA.modelo_dji(f), "Air3s")
+        finally:
+            CA._Trechos.__getitem__ = original
+        self.assertLess(len(lidos), 120)
+        self.assertLess(sum(lidos), 2000)
+
+    def test_cartao_com_gopro_e_drone_so_conta_e_importa_a_gopro(self):
+        self.gopro()
+        drones = [self.por("Mini4_Pro"), self.por("Air3")]
+        antes = [(f, f.read_bytes(), f.stat().st_mtime_ns) for f in drones]
+        car = self.cartoes()
+        a = self.aviso(car)
+        self.assertEqual((a["total"], a["novos"], a["camera"]), (1, 1, "GoPro"))
+        self.assertEqual([x["nome"] for x in a["arquivos"]], ["GX010001.MP4"])
+        self.assertEqual([x["nome"] for x in car.situacao(a["id"])["arquivos"]], ["GX010001.MP4"])
+        car._importar(self.dcim.parent, "Evento", True, True)
+        self.assertTrue(esperar(lambda: [c["estado"] for c in self.estado.foto()["clipes"]] == ["pronto"]))
+        self.assertEqual([f.name for f in (self.base / "saida").rglob("BRUTOS/*")], ["GX010001.MP4"])
+        a = self.aviso(car)                                                # plugou de novo: está completo, nada novo
+        self.assertEqual((a["total"], a["novos"], a["completo"]), (1, 0, True))
+        r = car.refazer(a["id"])                                           # Refazer também não traz o drone
+        self.assertEqual((r["arquivos"], r["novos"]), (1, 0))
+        self.assertEqual([(f, f.read_bytes(), f.stat().st_mtime_ns) for f in drones], antes)    # cartão intacto
+
+    def test_cartao_so_com_drone_nao_fica_como_novo(self):
+        self.por("Mini4_Pro")
+        car = self.cartoes(modo="automatico", auto_iniciar=True, segundos_auto=0)
+        a = self.aviso(car)
+        self.assertEqual((a["total"], a["novos"], a["camera"], a["completo"]), (0, 0, "DJI", False))
+        self.assertIsNone(a["comeca"])                                     # não começa nem ejeta sozinho
+        self.assertIsNone(a["ejeta"])
+        self.assertEqual(car._timers, {})
+        car._importar(self.dcim.parent, "Evento", True, True)
+        self.assertEqual(self.estado.foto()["clipes"], [])
+
+    def test_fpv_e_action_cam_da_dji_continuam_entrando(self):
+        for m in ("AVATA2", "O3", "O4_Pro", "ac203", None):
+            self.por(m)
+        car = self.cartoes()
+        self.assertEqual((lambda a: (a["total"], a["novos"], a["camera"]))(self.aviso(car)), (5, 5, "DJI"))
+
+    def test_avisa_que_o_drone_ficou_so_no_cartao(self):
+        self.gopro()
+        car = self.cartoes(modo="automatico", auto_iniciar=True, segundos_auto=60)
+        avisos, antes = [], P.notify
+        P.notify = lambda t, m, *a: avisos.append(m)
+        try:
+            self.aviso(car)
+            self.por("Mini4_Pro")
+            self.aviso(car)
+        finally:
+            P.notify = antes
+            for t in car._timers.values():
+                t.cancel()
+        self.assertNotIn("drone", avisos[0])
+        self.assertIn("Deixei de fora 1 de drone comum", avisos[1])
+
+    def test_escolhido_a_mao_entra_mesmo_sendo_drone(self):
+        a, b = self.por("Mini4_Pro"), self.por("Air3", pasta="DJI_002")
+        car = self.cartoes()
+        recebeu = []
+        car._refazer_ou_importar = lambda arqs, *r: recebeu.append(sorted(f.name for f in arqs))
+        car.importar_arquivos([str(a)])
+        car.importar_arquivos([str(self.dcim.parent)])                     # a pasta inteira, arrastada
+        self.assertEqual(recebeu, [[a.name], [a.name, b.name]])
 
 
 class TesteGiroGuardado(unittest.TestCase):

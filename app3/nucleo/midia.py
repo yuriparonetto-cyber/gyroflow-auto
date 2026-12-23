@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import plataforma as P
 from .base import log
+from .casca import modelo_dji
 
 FFPROBE = P.tool("ffprobe")
 FFMPEG = P.tool("ffmpeg")
@@ -17,6 +18,18 @@ MP4_MERGE = P.tool("mp4_merge")
 
 RE_GOPRO = re.compile(r"^G([XHL]|OPR|P)(\d{2})?(\d{4})\.MP4$", re.I)   # GX010123 / GH010123 / GOPR0123
 RE_DJI = re.compile(r"^DJI_(\d{14})_(\d{4})_[A-Z]\.MP4$", re.I)
+# Modelos da DJI que já gravam o vídeo estabilizado (drone comum, Osmo Pocket). wa3, wm26 e pm: Matrice e Mavic 3;
+# pp-: Osmo Pocket. "Air" só com o número do drone (Air3, Air3s): "Air Unit" é o O3/O4, que é FPV.
+# Só entra aqui o que é certo. É a mesma lista do Transfera (flowfpv.rs): mudou aqui, muda lá.
+RE_JA_ESTABILIZADO = re.compile(r"(dji_)?(air[_-]*[0-9]|mini|mavic|lito|flip|pp-|pm|wa3|wm26)", re.I)
+
+
+def ja_estabilizado(caminho: Path):
+    """Vídeo de drone DJI comum (com gimbal), que já saiu estabilizado da câmera? O nome não separa (o Avata e o Mini
+    gravam os dois como DJI_…_0001_D.MP4): vale o modelo gravado dentro do vídeo. Na dúvida, não: o vídeo entra."""
+    if not RE_DJI.match(caminho.name):
+        return False                       # GoPro nem é aberta
+    return bool(RE_JA_ESTABILIZADO.match(modelo_dji(caminho) or ""))
 
 
 def camera_do_nome(nome):
