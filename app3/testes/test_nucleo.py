@@ -1118,8 +1118,9 @@ class TesteDroneComum(unittest.TestCase):
         from nucleo import casca as CA
         f = self.por("Air3s", largo=True)
         b = f.read_bytes()
-        i, buraco = b.index(b"mdat") - 4, 40 << 30
-        with open(f, "wb") as s:                                           # 40 GB no papel, quase nada no disco
+        # 40 GB no papel, quase nada no disco (o Windows reserva o espaço de verdade: lá o buraco é pequeno)
+        i, buraco = b.index(b"mdat") - 4, 64 << 20 if P.IS_WIN else 40 << 30
+        with open(f, "wb") as s:
             s.write(b[:i] + struct.pack(">I4sQ", 1, b"free", buraco))
             s.seek(i + buraco)
             corpo = bytearray(b[i:])
